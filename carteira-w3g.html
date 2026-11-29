@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "96";
+  var VERSAO = "97";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -11944,7 +11944,8 @@ var Conexoes = (function () {
      dono. O endereço e a chave dela ficam só em data.conexoes, que
      não vai para o acesso de visualização.
      ============================================================ */
-  var gQuando = 0, gErro = '';
+  var gQuando = 0, gErro = '', gEspera = 0, gLote = 3;   // o Google barra quem cria muitos eventos de uma vez: vai aos poucos
+  function gPausa(ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); }
   function G() { return C().ponte || {}; }
   function gLigada() { return !!(G().url && G().chave) && !G().pausa; }
   function gSig(i) { return [String(i.t).replace(/^✓\s*/, '').trim(), i.ad ? 1 : 0, i.ad ? i.dia : i.s, i.ad ? '' : i.e].join('|'); }
@@ -11986,14 +11987,16 @@ var Conexoes = (function () {
   async function gSincronizar(manual) {
     if (gOcupado) return;
     if (!gPodeAgora()) { if (manual) aviso(gLigada() ? 'Espere a nuvem ficar em dia e tente de novo.' : 'A Google Agenda ainda não está ligada.'); return; }
-    if (!manual && !nuvemOcioso()) return;
+    if (!manual && (Date.now() < gEspera || !nuvemOcioso())) return;
     gOcupado = true; gErro = '';
     var cont = { c: 0, a: 0, r: 0, v: 0 };
     try {
-      for (var volta = 0; volta < 15; volta++) {
+      for (var volta = 0; volta < 60; volta++) {
         var agora = Date.now(), meus = itensAgenda(), tem = {}, v0 = G().vistos || {};
         meus.forEach(function (i) { tem[i.id] = 1; });
         var itens = meus.filter(function (i) { if (!i || i.gx || i.soGoogle || !i.start || i.autoToday) return false; var t = new Date(i.start).getTime(); return t >= agora - 2 * DIA && t <= agora + 360 * DIA; }).map(gPara);
+        var novosMeus = itens.filter(function (x) { return !v0[x.id] && !x.f; }).sort(function (a, b) { return a.s - b.s; }), falta = novosMeus.length > gLote;
+        if (falta) { var corta = {}; novosMeus.slice(gLote).forEach(function (x) { corta[x.id] = 1; }); itens = itens.filter(function (x) { return !corta[x.id]; }); }
         var apagar = Object.keys(v0).filter(function (id) { return !tem[id]; });
         if (apagar.length > 15) { aviso('Muitos compromissos saíram daqui de uma vez. Não apaguei no Google por segurança.'); apagar = []; }
         var usadoUid = nuvemUid, r = await gPedir({ chave: G().chave, itens: itens, apagar: apagar });
@@ -12009,7 +12012,7 @@ var Conexoes = (function () {
         r.novos.forEach(function (d) { if (!achar[d.id] && !v0[d.id]) { var n = gNovo(d.id, d); lista.push(n); achar[d.id] = n; vistos[d.id] = 1; mudou = true; cont.v++; } });
         if (r.apagados.length > 10) aviso('Muitos compromissos sumiram do Google de uma vez. Por segurança, não apaguei nada aqui.');
         else r.apagados.forEach(function (id) { var i = achar[id]; if (i && gSig(gPara(i)) === sigs[id]) { lista.splice(lista.indexOf(i), 1); delete vistos[id]; mudou = true; cont.v++; } });
-        if (!r.mais) {
+        if (!r.mais && !falta) {
           // convites e eventos que se repetem no Google: aparecem aqui, quem manda é o Google
           r.fora.forEach(function (d) {
             fora[d.k] = 1;
@@ -12032,15 +12035,19 @@ var Conexoes = (function () {
           Cgravar(function (c) { c.ponte = Object.assign({}, c.ponte, { vistos: vistos, fora: fx }); });
           if (activeTab === 'agenda' && nuvemOcioso()) render();
         }
-        if (!r.mais) break;
-        gUltimo = cont.c + ' enviados até agora…'; pintarConexoes();
+        if (!r.mais && !falta) break;
+        gUltimo = Math.max(0, novosMeus.length - gLote) + ' ainda na fila…'; pintarConexoes();
+        if (r.criados) await gPausa(4000 + 1500 * r.criados);
+        for (var w = 0; w < 30 && nuvemPendente(); w++) await gPausa(1000);
+        if (!gPodeAgora()) { gUltimo = 'parei no meio; continuo sozinho'; gOcupado = false; pintarConexoes(); return; }
       }
-      gQuando = Date.now();
+      gQuando = Date.now(); gEspera = 0; gLote = 3;
       gUltimo = hora(new Date()) + (cont.c + cont.a + cont.r + cont.v ? ' · ' + cont.c + ' enviados, ' + (cont.a + cont.r) + ' atualizados lá, ' + cont.v + ' trazidos para cá' : ' · tudo em dia');
       if (manual) aviso('Google Agenda: ' + gUltimo);
     } catch (e) {
-      var m = String(e && e.message || e);
-      gErro = m === 'chave' ? 'A chave não confere: copie o código de novo e publique outra vez.' : m === 'ocupado' ? 'O Google está ocupado; tento de novo sozinho.' : 'Não consegui falar com a ponte do Google (' + m.slice(0, 90) + ').';
+      var m = String(e && e.message || e), limite = /muit[ao]s|too many|many times|short time|curto espa/i.test(m);
+      if (limite) { gLote = 1; gEspera = Date.now() + 4 * 60000; setTimeout(function () { gSincronizar(false); }, 4 * 60000 + 5000); }
+      gErro = limite ? 'O Google pediu uma pausa (limite de eventos por minuto). Deixe o sistema aberto: continuo sozinho em 4 minutos.' : m === 'chave' ? 'A chave não confere: copie o código de novo e publique outra vez.' : m === 'ocupado' ? 'O Google está ocupado; tento de novo sozinho.' : 'Não consegui falar com a ponte do Google (' + m.slice(0, 90) + ').';
       if (manual) aviso(gErro);
     }
     gOcupado = false; pintarConexoes();
