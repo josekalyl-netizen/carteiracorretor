@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "98";
+  var VERSAO = "99";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -4256,7 +4256,7 @@ async function nuvemSair() {
   if (!sb) return;
   const aviso = nuvemPendente() ? 'ATENÇÃO: há alterações que ainda NÃO foram enviadas para a nuvem e serão perdidas.\n\n' : '';
   if (!confirm(aviso + 'Sair da conta neste aparelho? A cópia local da carteira será apagada daqui (ela continua na nuvem).')) return;
-  try { await sb.auth.signOut(); } catch (e) {}
+  try { await sb.auth.signOut({ scope: 'local' }); } catch (e) {}
   try { [STORAGE, STORAGE + '_mirror', STORAGE + '_antes_restaurar', STORAGE + '_fin_antes_importar', NUVEM_PEND, NUVEM_REV, NUVEM_DONO].forEach(k => localStorage.removeItem(k)); } catch (e) {}
   dirtySinceBackup = false;
   data = { corretores: [], today: todayStr(), nextId: 0, history: [] };   // evita regravar ao fechar
