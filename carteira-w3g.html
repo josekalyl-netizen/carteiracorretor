@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "93";
+  var VERSAO = "94";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -4646,7 +4646,7 @@ const Agenda = (function () {
   const porHora = (a, b) => { if (!a.start) return 1; if (!b.start) return -1; return new Date(a.start) - new Date(b.start); };
 
   /* ---------- regras operacionais: conflito, follow-up parado, acúmulo, sobrecarga ---------- */
-  function eventWindow(i) { if (!i.start || i.allDay) return null; const s = new Date(i.start).getTime(); return [s, s + (i.dur > 0 ? i.dur : 60) * 60000]; }
+  function eventWindow(i) { if (!i.start || i.allDay || i.dentro) return null; const s = new Date(i.start).getTime(); return [s, s + (i.dur > 0 ? i.dur : 60) * 60000]; }
   function findConflicts(target, excludeId) {
     const wn = eventWindow(target); if (!wn) return [];
     return S().items.filter(i => { if (i.done || i.id === excludeId) return false; const wi = eventWindow(i); return !!wi && wn[0] < wi[1] && wi[0] < wn[1]; });
@@ -4893,7 +4893,7 @@ const Agenda = (function () {
     if (it.urg) { const semUrg = it.title.replace(/\s*[-–,]?\s*(?:urgente|sem falta|o quanto antes)(?=\s|$)/i, '').trim(); if (semUrg.length > 2) it.title = cap(semUrg); }
     if (antigo) {
       // editar preserva o registro: mesma identidade, e a versão anterior fica no histórico
-      it.id = antigo.id; it.createdAt = antigo.createdAt; it.done = !!antigo.done; it.doneAt = antigo.doneAt || null; it.log = antigo.log; it.adiado = antigo.adiado;
+      it.id = antigo.id; if (antigo.dentro) it.dentro = true; it.createdAt = antigo.createdAt; it.done = !!antigo.done; it.doneAt = antigo.doneAt || null; it.log = antigo.log; it.adiado = antigo.adiado;
       it.urg = it.urg || !!antigo.urg; it.corretorId = antigo.corretorId == null ? null : antigo.corretorId;
       if (noDate && antigo.start) { it.start = antigo.start; it.allDay = antigo.allDay; it.dur = antigo.dur || null; it.autoToday = antigo.autoToday; it.silent = antigo.silent; }
       if (antigo.areaFixa) { it.area = antigo.area; it.areaFixa = true; }
