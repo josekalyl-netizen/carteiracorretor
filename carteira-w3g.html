@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "94";
+  var VERSAO = "95";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -4153,6 +4153,8 @@ async function nuvemVersoes() {
 function vitrineCopia() {
   const c = JSON.parse(JSON.stringify(data));
   delete c.financas;          // as Finanças nunca vão para a vitrine
+  delete c.conexoes;          // nem as chaves de conexão
+  if (c.agenda && Array.isArray(c.agenda.items)) c.agenda = Object.assign({}, c.agenda, { items: c.agenda.items.filter(i => !i.deGoogle) });   // nem o que veio da Google Agenda pessoal
   return c;
 }
 // dono: publica a cópia sem Finanças, no máximo uma vez por minuto
@@ -11642,6 +11644,105 @@ try { if (typeof render === 'function') render(); } catch (e) {}
 })();
 </script>
 <!-- CONEXOES:INICIO -->
+<script type="text/plain" id="gs-codigo">
+// Ponte entre o Ecossistema e a Google Agenda. Roda dentro da sua conta Google.
+var CHAVE = '__CHAVE__';
+var DIA = 86400000;
+function doGet() { return saida({ ok: true }); }
+function doPost(e) {
+  var b = null;
+  try { b = JSON.parse(e.postData.contents); } catch (x) {}
+  if (!b || CHAVE.length < 20 || b.chave !== CHAVE) return saida({ erro: 'chave' });
+  var trava = LockService.getScriptLock();
+  if (!trava.tryLock(20000)) return saida({ erro: 'ocupado' });
+  try { return saida(sincronizar(b)); } catch (x) { return saida({ erro: String(x && x.message || x) }); } finally { trava.releaseLock(); }
+}
+function saida(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function diaTxt(d) { return Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd'); }
+function diaData(s) { var p = s.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+function limpo(t) { return String(t || '').replace(/^✓\s*/, '').trim(); }
+function sigItem(i) { return [limpo(i.t), i.ad ? 1 : 0, i.ad ? i.dia : i.s, i.ad ? '' : i.e].join('|'); }
+function dadosEv(ev) {
+  var ad = ev.isAllDayEvent();
+  return { t: limpo(ev.getTitle()), ad: ad, dia: ad ? diaTxt(ev.getAllDayStartDate()) : '', s: ad ? 0 : ev.getStartTime().getTime(), e: ad ? 0 : ev.getEndTime().getTime(), l: ev.getLocation() || '' };
+}
+function avisos(ev, i) {
+  ev.removeAllReminders();
+  if (!i.f && i.av >= 0 && !i.ad) ev.addPopupReminder(Math.max(5, Math.min(40320, i.av)));
+}
+function sincronizar(b) {
+  var cal = CalendarApp.getDefaultCalendar(), props = PropertiesService.getScriptProperties(), agora = Date.now();
+  var todos = props.getProperties(), base = {};
+  Object.keys(todos).forEach(function (k) { if (k.indexOf('e_') === 0) base[k.slice(2)] = JSON.parse(todos[k]); });
+  var guarda = function (id, o) { base[id] = o; props.setProperty('e_' + id, JSON.stringify(o)); };
+  var larga = function (id) { delete base[id]; props.deleteProperty('e_' + id); };
+  var evs = cal.getEvents(new Date(agora - 30 * DIA), new Date(agora + 365 * DIA)), porId = {}, soltos = [];
+  evs.forEach(function (ev) {
+    var rec = ev.isRecurringEvent(), tag = rec ? null : ev.getTag('eco');
+    if (tag && !porId[tag]) porId[tag] = ev; else soltos.push({ ev: ev, rec: rec });
+  });
+  var r = { ok: true, vivos: [], mudar: [], novos: [], apagados: [], fora: [], criados: 0, atualizados: 0, removidos: 0, mais: false }, mandou = {};
+  (b.apagar || []).forEach(function (id) {
+    mandou[id] = 1;
+    if (porId[id]) { porId[id].deleteEvent(); delete porId[id]; r.removidos++; }
+    if (base[id]) larga(id);
+  });
+  var feitos = 0;
+  (b.itens || []).forEach(function (i) {
+    mandou[i.id] = 1;
+    var ev = porId[i.id], bs = base[i.id], s = sigItem(i), ext = [i.av, i.f ? 1 : 0, i.l || ''].join('|');
+    if (!ev && bs && bs.s === s) { if (!i.f) r.apagados.push(i.id); return; }   // apagado no Google
+    if (!ev) {
+      if (i.f) return;
+      if (feitos >= 20) { r.mais = true; return; }
+      for (var k = 0; k < soltos.length && !ev; k++) {       // já existe igual lá: usa o mesmo, sem duplicar
+        var so = soltos[k];
+        if (!so.rec && so.ev.isOwnedByMe() && sigItem(dadosEv(so.ev)) === s) { ev = so.ev; soltos.splice(k, 1); }
+      }
+      if (!ev) ev = i.ad ? cal.createAllDayEvent(i.t, diaData(i.dia)) : cal.createEvent(i.t, new Date(i.s), new Date(i.e));
+      ev.setTag('eco', i.id); if (i.l) ev.setLocation(i.l); avisos(ev, i);
+      porId[i.id] = ev; guarda(i.id, { s: s, x: ext }); r.criados++; feitos++; r.vivos.push(i.id);
+      return;
+    }
+    var de = dadosEv(ev), se = sigItem(de);
+    r.vivos.push(i.id);
+    if (se !== s) {
+      if (bs && bs.s === s) { r.mudar.push({ id: i.id, d: de }); return; }                         // mudou no Google
+      if (feitos >= 20) { r.mais = true; return; }
+      if (de.t !== limpo(i.t)) ev.setTitle(i.t);                                                   // mudou no sistema
+      if (i.ad) ev.setAllDayDate(diaData(i.dia)); else if (de.ad || de.s !== i.s || de.e !== i.e) ev.setTime(new Date(i.s), new Date(i.e));
+      feitos++; r.atualizados++;
+    }
+    if (!bs || bs.s !== s || bs.x !== ext) {
+      if (!bs || bs.x !== ext) {
+        var quer = (i.f ? '✓ ' : '') + limpo(i.t);
+        if (ev.getTitle() !== quer) ev.setTitle(quer);
+        if (i.l && ev.getLocation() !== i.l) ev.setLocation(i.l);
+        avisos(ev, i);
+      }
+      guarda(i.id, { s: s, x: ext });
+    }
+  });
+  // o que nasceu no Google
+  var h0 = new Date(); h0.setHours(0, 0, 0, 0);
+  var dentro = function (ev) { return ev.getEndTime().getTime() > h0.getTime() && ev.getStartTime().getTime() < agora + 60 * DIA; };
+  if (!r.mais) {
+    soltos.forEach(function (so) {
+      var ev = so.ev; if (!dentro(ev)) return;
+      if (ev.getMyStatus() === CalendarApp.GuestStatus.NO) return;
+      if (!so.rec && ev.isOwnedByMe() && !ev.getGuestList().length) {
+        var id = 'g' + Utilities.getUuid().replace(/-/g, '').slice(0, 16), d = dadosEv(ev);
+        ev.setTag('eco', id); guarda(id, { s: sigItem(d), x: '' }); porId[id] = ev; return;
+      }
+      var d2 = dadosEv(ev); d2.k = ev.getId() + '|' + (d2.ad ? d2.dia : d2.s); r.fora.push(d2);
+    });
+    Object.keys(porId).forEach(function (id) { if (id.charAt(0) === 'g' && !mandou[id] && dentro(porId[id])) { var d = dadosEv(porId[id]); d.id = id; r.novos.push(d); } });
+    // limpeza do que já passou
+    Object.keys(base).forEach(function (id) { if (!porId[id] && !mandou[id]) larga(id); });
+  }
+  return r;
+}
+</script>
 <script id="conexoes">
 /* ============================================================
    CONEXÕES — assistente, notificação no celular e Google Agenda
@@ -11660,7 +11761,7 @@ var Conexoes = (function () {
   var conversa = [];                // conversa com o assistente (só nesta sessão)
   var iaEstado = null;              // null = não conferido · 'ok' · 'falta' · 'erro'
   var pushServidor = null;          // null = não conferido · 'ok' · 'falta'
-  var gToken = null, gExpira = 0, gOcupado = false, gUltimo = '';
+  var gOcupado = false, gUltimo = '';
 
   /* ---------- utilidades ---------- */
   function L() { try { return JSON.parse(localStorage.getItem(LOC)) || {}; } catch (e) { return {}; } }
@@ -11838,115 +11939,138 @@ var Conexoes = (function () {
   }
 
   /* ============================================================
-     2) GOOGLE AGENDA (os compromissos daqui aparecem lá)
+     2) GOOGLE AGENDA (nos dois sentidos)
+     A ponte é um pequeno programa (Apps Script) na conta Google do
+     dono. O endereço e a chave dela ficam só em data.conexoes, que
+     não vai para o acesso de visualização.
      ============================================================ */
-  var G_ESCOPO = 'https://www.googleapis.com/auth/calendar.events';
-  var G_API = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
-  function gId() { return String(C().googleClientId || '').trim(); }
-  function gConectado() { return !!gToken && Date.now() < gExpira - 60000; }
-  function gCarregar() {
-    if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
-    return new Promise(function (ok, falha) {
-      var s = document.createElement('script');
-      s.src = 'https://accounts.google.com/gsi/client'; s.onload = ok; s.onerror = falha;
-      document.head.appendChild(s);
-    });
+  var gQuando = 0, gErro = '';
+  function G() { return C().ponte || {}; }
+  function gLigada() { return !!(G().url && G().chave) && !G().pausa; }
+  function gSig(i) { return [String(i.t).replace(/^✓\s*/, '').trim(), i.ad ? 1 : 0, i.ad ? i.dia : i.s, i.ad ? '' : i.e].join('|'); }
+  function gPara(i) {
+    var d = new Date(i.start), s = d.getTime();
+    return { id: String(i.id), t: String(i.title || 'Compromisso').trim().slice(0, 300), ad: !!i.allDay, dia: isoDia(d), s: s, e: s + (i.dur > 0 ? i.dur : 60) * 60000,
+      l: String(i.local || '').slice(0, 300), f: !!i.done, av: i.silent ? -1 : (i.notifyBefore == null ? 0 : i.notifyBefore) };
   }
-  function gColarId() {
-    var v = prompt('Cole aqui o "ID do cliente" do Google (termina com .apps.googleusercontent.com).\n\nEle não é segredo. Deixe vazio para remover.', gId());
+  function gAplicar(i, d) {
+    var igual = d.ad ? (i.allDay && isoDia(new Date(i.start)) === d.dia)
+      : (!i.allDay && d.s === new Date(i.start).getTime() && d.e - d.s === (i.dur > 0 ? i.dur : 60) * 60000);
+    if (!igual) {
+      i.start = (d.ad ? new Date(d.dia + 'T00:00:00') : new Date(d.s)).toISOString();
+      i.allDay = !!d.ad; i.dur = d.ad ? null : Math.max(1, Math.round((d.e - d.s) / 60000));
+    }
+    if (d.t && i.title !== d.t) { i.title = d.t; i.rawText = d.t; }
+    i.autoToday = false;
+  }
+  function gNovo(id, d) {
+    var i = { id: id, type: 'evento', title: d.t || 'Compromisso', rawText: d.t || 'Compromisso', start: new Date().toISOString(), allDay: false, dur: null, recurrence: null, notifyBefore: 10, done: false,
+      createdAt: Date.now(), pending: false, confidence: 99, autoToday: false, silent: false, urg: false, area: null, goalId: null, contactId: null, corretorId: null, isFollowup: false, local: d.l || null, deGoogle: true };
+    gAplicar(i, d); return i;
+  }
+  function gPalavras(t) { return String(t).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(function (p) { return p.length >= 5 && p !== 'reuniao'; }); }
+  function gMesmo(i, d) {
+    if (i.gx || i.allDay || d.ad || new Date(i.start).getTime() !== d.s) return false;
+    var p = gPalavras(i.title); return gPalavras(d.t).some(function (x) { return p.indexOf(x) >= 0; });
+  }
+  async function gPedir(corpo) {
+    var ab = new AbortController(), tt = setTimeout(function () { ab.abort(); }, 150000);
+    try {
+      var r = await fetch(G().url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(corpo), redirect: 'follow', signal: ab.signal });
+      return await r.json();
+    } finally { clearTimeout(tt); }
+  }
+  function gPodeAgora() {
+    return gLigada() && pronto() && !modoVitrine && !nuvemPendente() && navigator.onLine !== false && !document.hidden && !document.body.classList.contains('bloqueado');
+  }
+  async function gSincronizar(manual) {
+    if (gOcupado) return;
+    if (!gPodeAgora()) { if (manual) aviso(gLigada() ? 'Espere a nuvem ficar em dia e tente de novo.' : 'A Google Agenda ainda não está ligada.'); return; }
+    if (!manual && !nuvemOcioso()) return;
+    gOcupado = true; gErro = '';
+    var cont = { c: 0, a: 0, r: 0, v: 0 };
+    try {
+      for (var volta = 0; volta < 15; volta++) {
+        var agora = Date.now(), meus = itensAgenda(), tem = {}, v0 = G().vistos || {};
+        meus.forEach(function (i) { tem[i.id] = 1; });
+        var itens = meus.filter(function (i) { if (!i || i.gx || !i.start || i.autoToday) return false; var t = new Date(i.start).getTime(); return t >= agora - 2 * DIA && t <= agora + 360 * DIA; }).map(gPara);
+        var apagar = Object.keys(v0).filter(function (id) { return !tem[id]; });
+        if (apagar.length > 15) { aviso('Muitos compromissos saíram daqui de uma vez. Não apaguei no Google por segurança.'); apagar = []; }
+        var usadoUid = nuvemUid, r = await gPedir({ chave: G().chave, itens: itens, apagar: apagar });
+        if (!r || r.erro) throw new Error(r && r.erro || 'resposta');
+        if (nuvemUid !== usadoUid || modoVitrine) throw new Error('conta');
+        var mudou = false, lista = itensAgenda(), achar = {}, sigs = {};
+        itens.forEach(function (x) { sigs[x.id] = gSig(x); });
+        lista.forEach(function (i) { achar[i.id] = i; });
+        var vistos = Object.assign({}, G().vistos || {}), fx = Object.assign({}, G().fora || {}), fora = {};
+        apagar.forEach(function (id) { if (vistos[id] && !achar[id]) { delete vistos[id]; mudou = true; } });
+        r.vivos.forEach(function (id) { if (!vistos[id]) { vistos[id] = 1; mudou = true; } });
+        r.mudar.forEach(function (m) { var i = achar[m.id]; if (i && gSig(gPara(i)) === sigs[m.id]) { gAplicar(i, m.d); mudou = true; cont.v++; } });
+        r.novos.forEach(function (d) { if (!achar[d.id] && !v0[d.id]) { var n = gNovo(d.id, d); lista.push(n); achar[d.id] = n; vistos[d.id] = 1; mudou = true; cont.v++; } });
+        if (r.apagados.length > 10) aviso('Muitos compromissos sumiram do Google de uma vez. Por segurança, não apaguei nada aqui.');
+        else r.apagados.forEach(function (id) { var i = achar[id]; if (i && gSig(gPara(i)) === sigs[id]) { lista.splice(lista.indexOf(i), 1); delete vistos[id]; mudou = true; cont.v++; } });
+        if (!r.mais) {
+          // convites e eventos que se repetem no Google: aparecem aqui, quem manda é o Google
+          r.fora.forEach(function (d) {
+            fora[d.k] = 1;
+            var i = lista.filter(function (x) { return x.gx === d.k; })[0];
+            if (i) { if (!i.done && gSig(gPara(i)) !== gSig(d)) { gAplicar(i, d); mudou = true; } return; }
+            if (fx[d.k]) return;                                              // você tirou daqui
+            if (lista.some(function (x) { return gMesmo(x, d); })) return;    // já está marcado aqui
+            i = gNovo('x' + hash(d.k) + Math.random().toString(36).slice(2, 6), d); i.gx = d.k; lista.push(i); fx[d.k] = 1; mudou = true; cont.v++;
+          });
+          for (var q = lista.length - 1; q >= 0; q--) {
+            var it = lista[q], ti = it.gx ? new Date(it.start).getTime() : 0;
+            if (it.gx && !it.done && !fora[it.gx] && ti > Date.now() && ti < Date.now() + 59 * DIA) { lista.splice(q, 1); delete fx[it.gx]; mudou = true; }
+          }
+          Object.keys(fx).forEach(function (k) { if (!fora[k]) { delete fx[k]; mudou = true; } });
+        }
+        cont.c += r.criados; cont.a += r.atualizados; cont.r += r.removidos;
+        if (mudou) {
+          Cgravar(function (c) { c.ponte = Object.assign({}, c.ponte, { vistos: vistos, fora: fx }); });
+          if (activeTab === 'agenda' && nuvemOcioso()) render();
+        }
+        if (!r.mais) break;
+        gUltimo = cont.c + ' enviados até agora…'; pintarConexoes();
+      }
+      gQuando = Date.now();
+      gUltimo = hora(new Date()) + (cont.c + cont.a + cont.r + cont.v ? ' · ' + cont.c + ' enviados, ' + (cont.a + cont.r) + ' atualizados lá, ' + cont.v + ' trazidos para cá' : ' · tudo em dia');
+      if (manual) aviso('Google Agenda: ' + gUltimo);
+    } catch (e) {
+      var m = String(e && e.message || e);
+      gErro = m === 'chave' ? 'A chave não confere: copie o código de novo e publique outra vez.' : m === 'ocupado' ? 'O Google está ocupado; tento de novo sozinho.' : 'Não consegui falar com a ponte do Google (' + m.slice(0, 90) + ').';
+      if (manual) aviso(gErro);
+    }
+    gOcupado = false; pintarConexoes();
+  }
+  function gCodigo() {
+    if (modoVitrine || !pronto()) { aviso('Espere a nuvem conectar e tente de novo.'); return; }
+    var ch = G().chave;
+    if (!ch) {
+      var b = new Uint8Array(24); crypto.getRandomValues(b);
+      ch = Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+      Cgravar(function (c) { c.ponte = Object.assign({}, c.ponte, { chave: ch }); });
+    }
+    var txt = document.getElementById('gs-codigo').textContent.trim().replace('__CHAVE__', ch);
+    var ok = function () { aviso('Código copiado ✓ Agora cole no Google Apps Script.'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(ok, function () { gCopiaVelha(txt, ok); });
+    else gCopiaVelha(txt, ok);
+  }
+  function gCopiaVelha(txt, ok) {
+    var t = document.createElement('textarea'); t.value = txt; document.body.appendChild(t); t.select();
+    var foi = false; try { foi = document.execCommand('copy'); } catch (e) {}
+    t.remove(); if (foi) ok(); else aviso('Não consegui copiar.');
+  }
+  function gColar() {
+    if (modoVitrine || !pronto()) { aviso('Espere a nuvem conectar e tente de novo.'); return; }
+    var v = prompt('Cole aqui o endereço que o Google mostrou (começa com https://script.google.com e termina com /exec).', G().url || '');
     if (v == null) return;
     v = v.trim();
-    if (v && !/\.apps\.googleusercontent\.com$/.test(v)) { aviso('Esse texto não parece um ID do cliente do Google.'); return; }
-    Cgravar(function (c) { c.googleClientId = v; });
-    abrir();
-  }
-  async function gConectar() {
-    if (!gId()) { gColarId(); return; }
-    try { await gCarregar(); } catch (e) { aviso('Não consegui falar com o Google. Confira a internet.'); return; }
-    var cliente = google.accounts.oauth2.initTokenClient({
-      client_id: gId(), scope: G_ESCOPO,
-      callback: function (r) {
-        if (!r || !r.access_token) { aviso('O Google não liberou o acesso.'); return; }
-        gToken = r.access_token; gExpira = Date.now() + (Number(r.expires_in) || 3600) * 1000;
-        gSincronizar(true);
-      },
-      error_callback: function () { aviso('A janela do Google foi fechada antes de liberar.'); }
-    });
-    cliente.requestAccessToken({ prompt: '' });
-  }
-  function gEvento(i) {
-    var ini = new Date(i.start), ev = {
-      summary: String(i.title || 'Compromisso').slice(0, 300),
-      description: 'Criado no Ecossistema · Compromissos',
-      extendedProperties: { private: { ecossistema: '1', item: String(i.id) } },
-      reminders: { useDefault: false, overrides: (!i.allDay && i.notifyBefore != null && !i.silent) ? [{ method: 'popup', minutes: Math.max(0, Math.min(40320, i.notifyBefore)) }] : [] }
-    };
-    if (i.local) ev.location = String(i.local).slice(0, 300);
-    if (i.allDay) {
-      var fim = new Date(ini); fim.setDate(fim.getDate() + 1);
-      ev.start = { date: isoDia(ini) }; ev.end = { date: isoDia(fim) };
-    } else {
-      var f2 = new Date(ini.getTime() + (i.dur > 0 ? i.dur : 60) * 60000);
-      ev.start = { dateTime: ini.toISOString(), timeZone: 'America/Sao_Paulo' };
-      ev.end = { dateTime: f2.toISOString(), timeZone: 'America/Sao_Paulo' };
-    }
-    return ev;
-  }
-  async function gChamar(metodo, url, corpo) {
-    var r = await fetch(url, { method: metodo, headers: { Authorization: 'Bearer ' + gToken, 'Content-Type': 'application/json' }, body: corpo ? JSON.stringify(corpo) : undefined });
-    if (r.status === 401) { gToken = null; throw new Error('login'); }
-    return r;
-  }
-  // envia para o Google o que mudou: cria, atualiza e remove (só os eventos que este sistema criou)
-  async function gSincronizar(manual) {
-    if (gOcupado || !gConectado()) { if (manual && !gConectado()) gConectar(); return; }
-    gOcupado = true;
-    var mapa = JSON.parse(JSON.stringify(C().gcal || {})), mudou = false, criados = 0, atualizados = 0, removidos = 0, erros = 0;
-    try {
-      var limite = Date.now() - DIA, vivos = {};
-      var lista = itensAgenda().filter(function (i) { return i && !i.done && i.start && !isNaN(new Date(i.start)) && new Date(i.start).getTime() >= limite; }).slice(0, 300);
-      for (var k = 0; k < lista.length; k++) {
-        var i = lista[k], ev = gEvento(i), h = hash(JSON.stringify(ev)), m = mapa[i.id];
-        vivos[i.id] = 1;
-        if (m && m.h === h) continue;
-        var r;
-        if (m && m.ev) {
-          r = await gChamar('PATCH', G_API + '/' + encodeURIComponent(m.ev), ev);
-          if (r.status === 404 || r.status === 410) m = null; else if (r.ok) { mapa[i.id] = { ev: m.ev, h: h }; mudou = true; atualizados++; continue; } else { erros++; continue; }
-        }
-        r = await gChamar('POST', G_API, ev);
-        if (r.ok) { var j = await r.json(); mapa[i.id] = { ev: j.id, h: h }; mudou = true; criados++; } else erros++;
-      }
-      var ids = Object.keys(mapa);
-      for (var n = 0; n < ids.length; n++) {
-        if (vivos[ids[n]]) continue;
-        var rr = await gChamar('DELETE', G_API + '/' + encodeURIComponent(mapa[ids[n]].ev));
-        if (rr.ok || rr.status === 404 || rr.status === 410) { delete mapa[ids[n]]; mudou = true; removidos++; } else erros++;
-      }
-      gUltimo = hora(new Date()) + ' · ' + (criados + atualizados + removidos ? criados + ' novo(s), ' + atualizados + ' atualizado(s), ' + removidos + ' removido(s)' : 'tudo em dia') + (erros ? ' · ' + erros + ' falha(s)' : '');
-      if (manual) aviso('Google Agenda: ' + (criados + atualizados + removidos ? criados + ' novo(s), ' + atualizados + ' atualizado(s), ' + removidos + ' removido(s)' : 'tudo em dia'));
-    } catch (e) {
-      if (manual) aviso(e && e.message === 'login' ? 'O acesso ao Google venceu. Toque em Conectar de novo.' : 'Não consegui sincronizar com o Google agora.');
-    }
-    gOcupado = false;
-    if (mudou) Cgravar(function (c) { c.gcal = mapa; });
-    if (document.getElementById('cx-ov')) pintarConexoes();
-  }
-  async function gRemoverTudo() {
-    if (!gConectado()) { aviso('Conecte ao Google primeiro.'); return; }
-    if (!confirm('Remover do Google Agenda todos os eventos criados por este sistema?\n\nOs compromissos continuam aqui normalmente.')) return;
-    var mapa = JSON.parse(JSON.stringify(C().gcal || {})), ids = Object.keys(mapa), n = 0;
-    gOcupado = true;
-    try {
-      for (var k = 0; k < ids.length; k++) {
-        var r = await gChamar('DELETE', G_API + '/' + encodeURIComponent(mapa[ids[k]].ev));
-        if (r.ok || r.status === 404 || r.status === 410) { delete mapa[ids[k]]; n++; }
-      }
-    } catch (e) {}
-    gOcupado = false;
-    Cgravar(function (c) { c.gcal = mapa; c.gcalPausa = true; });
-    aviso(n + ' evento(s) removido(s) do Google. A sincronia ficou pausada.');
-    abrir();
+    if (!/^https:\/\/script\.google\.com\/(a\/macros\/[\w.\-]+|macros)\/s\/[\w\-]+\/exec$/.test(v)) { aviso('Esse endereço não parece o da ponte. Ele termina com /exec.'); return; }
+    if (!G().chave) { aviso('Primeiro toque em "Copiar o código".'); return; }
+    Cgravar(function (c) { c.ponte = Object.assign({}, c.ponte, { url: v, pausa: false }); });
+    aviso('Endereço guardado ✓ Sincronizando…'); pintarConexoes();
+    (function tenta(n) { if (n > 20) return; if (nuvemPendente()) setTimeout(function () { tenta(n + 1); }, 1000); else gSincronizar(true); })(0);
   }
 
   /* ============================================================
@@ -12073,12 +12197,12 @@ var Conexoes = (function () {
         ? bt('pushTestar', 'Enviar teste', 'ti-send') + bt('pushFin', loc.pushFin === false ? 'Avisar das contas' : 'Não avisar das contas', 'ti-wallet') + bt('pushDesligar', 'Desligar', 'ti-bell-off', 'btn-ghost')
         : bt('pushAtivar', 'Ligar neste aparelho', 'ti-bell-plus', 'btn-accent'));
     // google
-    var n = Object.keys(C().gcal || {}).length;
-    h += linhaCx('ti-brand-google', 'Google Agenda', !gId() ? 'Falta o ID do cliente' : gConectado() ? 'Conectada' : 'Pronta para conectar', gConectado() ? '--c-grow' : '--c-warn',
-      !gId() ? 'Os compromissos daqui passam a aparecer na sua Google Agenda. Falta colar o "ID do cliente" (passo 3 do guia).'
-        : 'Envia para a sua Google Agenda os compromissos com data. ' + (n ? n + ' evento(s) vinculados. ' : '') + (gUltimo ? 'Última sincronia: ' + gUltimo + '. ' : '') + 'O Google pede para reconectar de tempos em tempos; enquanto estiver conectada, as mudanças vão sozinhas.',
-      !gId() ? bt('gColarId', 'Colar o ID do cliente', 'ti-key', 'btn-accent')
-        : (gConectado() ? bt('gSync', 'Sincronizar agora', 'ti-refresh', 'btn-accent') : bt('gConectar', 'Conectar', 'ti-plug-connected', 'btn-accent')) + (n ? bt('gRemover', 'Remover eventos do Google', 'ti-trash', 'btn-ghost') : '') + bt('gColarId', 'Trocar o ID', 'ti-key', 'btn-ghost'));
+    var lig = gLigada(), gp = G();
+    h += linhaCx('ti-brand-google', 'Google Agenda', gErro ? 'Com erro' : lig ? (gOcupado ? 'Sincronizando…' : 'Ligada') : gp.pausa ? 'Pausada' : 'Falta ativar', lig && !gErro ? '--c-grow' : '--c-warn',
+      lig || gp.pausa ? 'Nos dois sentidos: o que você marca aqui vai para o Google e o que marca lá vem para cá. O Google avisa em todos os aparelhos em que a sua conta está. ' + esc(gErro ? gErro + ' ' : '') + (gUltimo ? 'Última: ' + esc(gUltimo) + '.' : '')
+        : '1) Copie o código. 2) Cole no Google Apps Script e publique. 3) Cole aqui o endereço que o Google mostrar.',
+      (lig ? bt('gSync', 'Sincronizar agora', 'ti-refresh', 'btn-accent') + bt('gPausar', 'Pausar', 'ti-player-pause', 'btn-ghost') : gp.pausa ? bt('gVoltar', 'Ligar de novo', 'ti-player-play', 'btn-accent') : '') +
+      bt('gCodigo', 'Copiar o código', 'ti-copy', lig ? 'btn-ghost' : 'btn-accent') + bt('gColar', lig ? 'Trocar o endereço' : 'Colar o endereço', 'ti-link', lig ? 'btn-ghost' : ''));
     box.innerHTML = h;
   }
   var ACOES = {
@@ -12090,8 +12214,9 @@ var Conexoes = (function () {
     iaConferir: function () { iaEstado = null; pintarConexoes(); iaConferir().then(pintarConexoes); },
     pushAtivar: pushAtivar, pushDesligar: pushDesligar, pushTestar: pushTestar,
     pushFin: function () { Lset('pushFin', L().pushFin === false ? true : false); Lset('lembHash', ''); sincronizarLembretes(true); pintarConexoes(); },
-    gColarId: gColarId, gConectar: function () { Cgravar(function (c) { c.gcalPausa = false; }); gConectar(); },
-    gSync: function () { Cgravar(function (c) { c.gcalPausa = false; }); gSincronizar(true); }, gRemover: gRemoverTudo
+    gCodigo: gCodigo, gColar: gColar, gSync: function () { gSincronizar(true); pintarConexoes(); },
+    gPausar: function () { Cgravar(function (c) { c.ponte = Object.assign({}, c.ponte, { pausa: true }); }); pintarConexoes(); },
+    gVoltar: function () { Cgravar(function (c) { c.ponte = Object.assign({}, c.ponte, { pausa: false }); }); pintarConexoes(); }
   };
   function abrir() {
     fechar();
@@ -12124,7 +12249,7 @@ var Conexoes = (function () {
     clearTimeout(tSalvar);
     tSalvar = setTimeout(function () {
       sincronizarLembretes(false);
-      if (gConectado() && !C().gcalPausa) gSincronizar(false);
+      if (gLigada()) setTimeout(function () { gSincronizar(false); }, 6000);
     }, 4000);
   }
   function iniciar() {
@@ -12141,7 +12266,9 @@ var Conexoes = (function () {
       });
       // os dados também mudam quando chegam de outro aparelho: confere de tempos em tempos
       setInterval(function () { if (!document.hidden) sincronizarLembretes(false); }, 5 * 60000);
-      setTimeout(function () { sincronizarLembretes(false); }, 15000);
+      setTimeout(function () { sincronizarLembretes(false); gSincronizar(false); }, 15000);
+      setInterval(function () { if (!document.hidden) gSincronizar(false); }, 2 * 60000);
+      document.addEventListener('visibilitychange', function () { if (!document.hidden && Date.now() - gQuando > 60000) setTimeout(function () { gSincronizar(false); }, 8000); });
     } catch (e) {}
   }
   iniciar();
