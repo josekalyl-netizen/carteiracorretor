@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "97";
+  var VERSAO = "98";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -11755,7 +11755,7 @@ function sincronizar(b) {
    notificação moram no Supabase.
    ============================================================ */
 var Conexoes = (function () {
-  var VAPID_PUB = 'BARY-XEPN5sxsnnMCvu8VaQSTb2mgb96I6OlKE8njqPElePOBWTKFTcvnpkO7tO-0Fib4bWwNrx5XNp_MNmRoO4';
+  var VAPID_PUB = 'BI6BuzVHWwi_Rpqzr1DKguCPYibevfvxA1SUQ0z2fdgVzasMVThzncFGcCTdWvToJBtU9IvUGz1fr-2A3cJO4-A';
   var LOC = 'w3g_conexoes_local';   // por aparelho: se a notificação está ligada, último envio etc.
   var DIA = 86400000;
   var conversa = [];                // conversa com o assistente (só nesta sessão)
@@ -11869,7 +11869,7 @@ var Conexoes = (function () {
       if (t >= agora - DIA && t <= fim) (porDia[chave] = porDia[chave] || []).push(i);
       var quando = i.allDay ? new Date(ini.getFullYear(), ini.getMonth(), ini.getDate(), 9, 0, 0).getTime()
         : t - (i.notifyBefore == null ? 0 : i.notifyBefore) * 60000;
-      if (quando <= agora || quando > fim) return;
+      if (quando <= agora || quando > fim || gLigada()) return;   // com o Google ligado, quem toca na hora é ele (senão tocaria duas vezes)
       var antes = !i.allDay && i.notifyBefore > 0;
       out.push({
         id: 'ag|' + i.id + '|' + i.start, quando: new Date(quando).toISOString(), titulo: String(i.title || 'Compromisso').slice(0, 120),
@@ -12201,7 +12201,7 @@ var Conexoes = (function () {
     var pEstado = !pushSuporte() ? 'Não disponível aqui' : pushServidor === 'falta' ? 'Falta ativar' : (loc.push && temPerm) ? 'Ligada neste aparelho' : 'Desligada';
     h += linhaCx('ti-bell-ringing', 'Notificação no celular', pEstado, (loc.push && temPerm && pushServidor !== 'falta') ? '--c-grow' : '--c-warn',
       !pushSuporte() ? 'Este navegador não aceita notificação. No iPhone, abra pelo Safari, toque em Compartilhar → "Adicionar à Tela de Início" e abra o app por lá.'
-        : 'Avisa na hora de cada compromisso, às 19h com o que há amanhã e às 8h30 com as contas do dia' + (loc.pushFin === false ? ' (finanças desligadas)' : '') + ', mesmo com o app fechado. Ligue em cada aparelho que deve avisar.',
+        : (gLigada() ? 'Na hora de cada compromisso quem avisa é o Google. Aqui: às 19h o que há amanhã e às 8h30 as contas do dia' : 'Avisa na hora de cada compromisso, às 19h com o que há amanhã e às 8h30 com as contas do dia') + (loc.pushFin === false ? ' (finanças desligadas)' : '') + ', mesmo com o app fechado. Ligue em cada aparelho que deve avisar.',
       !pushSuporte() ? '' : (loc.push && temPerm)
         ? bt('pushTestar', 'Enviar teste', 'ti-send') + bt('pushFin', loc.pushFin === false ? 'Avisar das contas' : 'Não avisar das contas', 'ti-wallet') + bt('pushDesligar', 'Desligar', 'ti-bell-off', 'btn-ghost')
         : bt('pushAtivar', 'Ligar neste aparelho', 'ti-bell-plus', 'btn-accent'));

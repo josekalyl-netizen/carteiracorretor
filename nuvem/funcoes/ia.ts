@@ -58,7 +58,7 @@ Deno.serve(async (req) => {
     const corpo = {
       systemInstruction: { parts: [{ text: SISTEMA }] },
       contents,
-      generationConfig: { temperature: 0.4, maxOutputTokens: 900 },
+      generationConfig: { temperature: 0.4, maxOutputTokens: 4096 },
     };
 
     const modelos = [Deno.env.get("GEMINI_MODEL") || "gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"];
@@ -67,7 +67,7 @@ Deno.serve(async (req) => {
       r = await chamarGemini(m, chave, corpo);
       if (r.ok) break;
       det = await r.text();
-      if (r.status !== 404 && r.status !== 400) break; // só tenta outro modelo se este não existir
+      if (![400, 404, 429, 503].includes(r.status)) break; // tenta outro modelo se este não existir ou estiver cheio
     }
     if (!r || !r.ok) {
       const st = r ? r.status : 0;
