@@ -28,6 +28,12 @@ async function chamarGemini(modelo: string, chave: string, corpo: unknown) {
   });
 }
 
+// o Supabase guarda as chaves novas numa lista; as antigas ficam de reserva
+function chaveDe(lista: string, antiga: string) {
+  try { const o = JSON.parse(Deno.env.get(lista) || ""); const v = o.default || Object.values(o)[0]; if (v) return String(v); } catch (_) { /* usa a antiga */ }
+  return Deno.env.get(antiga) || "";
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ ok: false, erro: "use POST" }, 405);
@@ -35,7 +41,7 @@ Deno.serve(async (req) => {
     // 1) confere o login
     const auth = req.headers.get("Authorization") || "";
     const u = await fetch(Deno.env.get("SUPABASE_URL") + "/auth/v1/user", {
-      headers: { Authorization: auth, apikey: Deno.env.get("SUPABASE_ANON_KEY") || "" },
+      headers: { Authorization: auth, apikey: req.headers.get("apikey") || chaveDe("SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_ANON_KEY") },
     });
     if (!u.ok) return json({ ok: false, erro: "login" }, 401);
 

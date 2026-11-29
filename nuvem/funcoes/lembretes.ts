@@ -12,6 +12,12 @@ const cors = {
 const json = (o: unknown, status = 200) =>
   new Response(JSON.stringify(o), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
+// o Supabase guarda as chaves novas numa lista; as antigas ficam de reserva
+function chaveDe(lista: string, antiga: string) {
+  try { const o = JSON.parse(Deno.env.get(lista) || ""); const v = o.default || Object.values(o)[0]; if (v) return String(v); } catch (_) { /* usa a antiga */ }
+  return Deno.env.get(antiga) || "";
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
@@ -19,7 +25,7 @@ Deno.serve(async (req) => {
     if (!pub || !priv) return json({ ok: false, erro: "faltam os segredos VAPID" }, 500);
     webpush.setVapidDetails(Deno.env.get("VAPID_SUBJECT") || "mailto:contato@example.com", pub, priv);
 
-    const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const sb = createClient(Deno.env.get("SUPABASE_URL")!, chaveDe("SUPABASE_SECRET_KEYS", "SUPABASE_SERVICE_ROLE_KEY"));
     const agora = new Date();
     const desde = new Date(agora.getTime() - 6 * 3600 * 1000).toISOString(); // atrasado demais não envia mais
 
