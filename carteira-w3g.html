@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "95";
+  var VERSAO = "96";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -11993,7 +11993,7 @@ var Conexoes = (function () {
       for (var volta = 0; volta < 15; volta++) {
         var agora = Date.now(), meus = itensAgenda(), tem = {}, v0 = G().vistos || {};
         meus.forEach(function (i) { tem[i.id] = 1; });
-        var itens = meus.filter(function (i) { if (!i || i.gx || !i.start || i.autoToday) return false; var t = new Date(i.start).getTime(); return t >= agora - 2 * DIA && t <= agora + 360 * DIA; }).map(gPara);
+        var itens = meus.filter(function (i) { if (!i || i.gx || i.soGoogle || !i.start || i.autoToday) return false; var t = new Date(i.start).getTime(); return t >= agora - 2 * DIA && t <= agora + 360 * DIA; }).map(gPara);
         var apagar = Object.keys(v0).filter(function (id) { return !tem[id]; });
         if (apagar.length > 15) { aviso('Muitos compromissos saíram daqui de uma vez. Não apaguei no Google por segurança.'); apagar = []; }
         var usadoUid = nuvemUid, r = await gPedir({ chave: G().chave, itens: itens, apagar: apagar });
@@ -12014,9 +12014,11 @@ var Conexoes = (function () {
           r.fora.forEach(function (d) {
             fora[d.k] = 1;
             var i = lista.filter(function (x) { return x.gx === d.k; })[0];
+            if (i && i.soGoogle) { if (!i.done && new Date(i.start).getTime() !== d.s) { i.start = new Date(d.s).toISOString(); mudou = true; } return; }   // vale o nome e a duração daqui
             if (i) { if (!i.done && gSig(gPara(i)) !== gSig(d)) { gAplicar(i, d); mudou = true; } return; }
             if (fx[d.k]) return;                                              // você tirou daqui
-            if (lista.some(function (x) { return gMesmo(x, d); })) return;    // já está marcado aqui
+            var par = lista.filter(function (x) { return gMesmo(x, d); })[0];    // já está marcado aqui
+            if (par) { if (par.soGoogle) { par.gx = d.k; fx[d.k] = 1; mudou = true; } return; }
             i = gNovo('x' + hash(d.k) + Math.random().toString(36).slice(2, 6), d); i.gx = d.k; lista.push(i); fx[d.k] = 1; mudou = true; cont.v++;
           });
           for (var q = lista.length - 1; q >= 0; q--) {
