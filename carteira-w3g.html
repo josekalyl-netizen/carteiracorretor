@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "99";
+  var VERSAO = "100";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -532,7 +532,7 @@ input:focus,textarea:focus,select:focus{border-color:var(--ativa-turq);box-shado
 
 /* ---------- mobile: barra inferior em pílula + bottom sheet ---------- */
 @media (max-width:860px){
-  .wrap{padding:10px 14px calc(110px + env(safe-area-inset-bottom))}
+  .wrap{padding:calc(10px + env(safe-area-inset-top)) 14px calc(110px + env(safe-area-inset-bottom))}
   .nav{top:auto;left:10px;right:10px;bottom:calc(12px + env(safe-area-inset-bottom));width:auto;height:auto;padding:6px;flex-direction:row;flex-wrap:wrap;justify-content:center;gap:2px 0;border-radius:28px}
   .nav::before{display:none}
   .nav-btn{flex:1;width:auto;min-width:0;height:52px;border-radius:22px;font-size:11px;gap:3px}
@@ -562,7 +562,7 @@ input:focus,textarea:focus,select:focus{border-color:var(--ativa-turq);box-shado
 }
 /* celular: interface compacta (cartões, filtros e números menores) */
 @media (max-width:560px){
-  .wrap{padding:8px 12px calc(100px + env(safe-area-inset-bottom))}
+  .wrap{padding:calc(8px + env(safe-area-inset-top)) 12px calc(100px + env(safe-area-inset-bottom))}
   .brand-bar{padding:4px 2px 12px}
   .ativa-logo b{font-size:18px}.ativa-logo svg{height:21px}.ativa-logo small{font-size:8.5px;margin-top:4px}
   .icon-round{width:32px;height:32px;font-size:14px}
@@ -796,6 +796,10 @@ button.ag-row:hover{background:rgb(var(--c-paper))}
 /* SEAL: quatro quadros numa tela só, só nomes */
 body.aba-seal #view + p.hint{display:none}
 body.aba-seal .wrap{padding-bottom:0}
+/* iPhone com o app na tela de inicio: nada fica por baixo do relogio e da bateria */
+body::before{content:"";position:fixed;top:0;left:0;right:0;height:env(safe-area-inset-top);z-index:60;pointer-events:none;background:rgb(var(--c-card) / .72);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+@media (max-width:860px){.modal{max-height:min(92vh,calc(100vh - env(safe-area-inset-top) - 8px))!important}}
+@media print{body::before{display:none}}
 .seal-grid{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:14px;height:520px;min-height:0}
 .seal-box{display:flex;flex-direction:column;min-width:0;min-height:0;padding:14px 14px 12px;margin:0;border-top:4px solid rgb(var(--sc))}
 .seal-h{display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;margin:0 0 10px;color:rgb(var(--c-ink))}
