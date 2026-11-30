@@ -25,6 +25,7 @@ async function chamarGemini(modelo: string, chave: string, corpo: unknown) {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": chave },
     body: JSON.stringify(corpo),
+    signal: AbortSignal.timeout(15000), // não responde em 15 s: passa para o próximo modelo
   });
 }
 
@@ -68,10 +69,10 @@ Deno.serve(async (req) => {
     };
 
     const modelos = [Deno.env.get("GEMINI_MODEL") || "gemini-flash-latest", "gemini-3.8-flash", "gemini-flash-lite-latest"];
-    let r: Response | null = null, det = "";
+    let r: Response | null = null, det = "", usado = "";
     for (const m of modelos) {
-      r = await chamarGemini(m, chave, corpo);
-      if (r.ok) break;
+      try { r = await chamarGemini(m, chave, corpo); } catch (e) { r = null; det += m + " " + (e as Error).name + " | "; continue; }
+      if (r.ok) { usado = m; break; }
       det += m + " " + r.status + ": " + (await r.text()).replace(/\s+/g, " ").slice(0, 160) + " | ";
       if (![400, 404, 429, 503].includes(r.status)) break; // tenta outro modelo se este não existir ou estiver cheio
     }
@@ -83,7 +84,7 @@ Deno.serve(async (req) => {
     const texto = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [])
       .map((p: { text?: string }) => p.text || "").join("").trim();
     if (!texto) return json({ ok: false, erro: "vazio" }, 502);
-    return json({ ok: true, texto });
+    return json({ ok: true, texto, modelo: usado, antes: det.slice(0, 500) });
   } catch (e) {
     return json({ ok: false, erro: String((e as Error).message || e) }, 500);
   }
