@@ -67,17 +67,17 @@ Deno.serve(async (req) => {
       generationConfig: { temperature: 0.4, maxOutputTokens: 4096 },
     };
 
-    const modelos = [Deno.env.get("GEMINI_MODEL") || "gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"];
+    const modelos = [Deno.env.get("GEMINI_MODEL") || "gemini-flash-latest", "gemini-3.8-flash", "gemini-flash-lite-latest"];
     let r: Response | null = null, det = "";
     for (const m of modelos) {
       r = await chamarGemini(m, chave, corpo);
       if (r.ok) break;
-      det = await r.text();
+      det += m + " " + r.status + ": " + (await r.text()).replace(/\s+/g, " ").slice(0, 160) + " | ";
       if (![400, 404, 429, 503].includes(r.status)) break; // tenta outro modelo se este não existir ou estiver cheio
     }
     if (!r || !r.ok) {
       const st = r ? r.status : 0;
-      return json({ ok: false, erro: st === 429 ? "limite" : "ia", status: st, detalhe: det.slice(0, 300) }, 502);
+      return json({ ok: false, erro: st === 429 ? "limite" : "ia", status: st, detalhe: det.slice(0, 700) }, 502);
     }
     const j = await r.json();
     const texto = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [])
