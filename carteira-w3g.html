@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "100";
+  var VERSAO = "101";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -4308,7 +4308,7 @@ const Agenda = (function () {
   const WD_NOME = ['domingo','segunda','terça','quarta','quinta','sexta','sábado'];
   const DIA = 86400000;
   const AG_LOCAL = 'w3g_agenda_local';
-  let sub = 'lista', areaAtiva = null, openId = null, editId = null, draft = '', cal = null, topId = null;
+  let sub = 'lista', areaAtiva = null, openId = null, editId = null, draft = '', cal = null, topId = null, agoraId = null, agoraTxt = '';
 
   /* ---------- estado ---------- */
   function S() {
@@ -4649,7 +4649,17 @@ const Agenda = (function () {
     const sa = a.start ? new Date(a.start).getTime() : Infinity, sb2 = b.start ? new Date(b.start).getTime() : Infinity;
     return sa - sb2;
   }
-  const porHora = (a, b) => { if (!a.start) return 1; if (!b.start) return -1; return new Date(a.start) - new Date(b.start); };
+  // ordem do relógio; sem data vai para o fim e o de dia inteiro abre o seu dia
+  const instante = i => !i.start ? Infinity : i.allDay ? sod(new Date(i.start)) : new Date(i.start).getTime();
+  const porHora = (a, b) => { const x = instante(a), y = instante(b); return x === y ? (b.allDay ? 1 : 0) - (a.allDay ? 1 : 0) : x - y; };
+  // o que está acontecendo agora (o que começou por último) ou, se nada, o próximo do dia
+  function marcarAgora(lista, now) {
+    const t = now.getTime(), h0 = sod(now); agoraId = null; agoraTxt = '';
+    const hoje = lista.filter(i => i.start && !i.allDay && sod(new Date(i.start)) === h0).sort(porHora);
+    const rola = hoje.filter(i => { const c = instante(i); return c <= t && t < c + (i.dur > 0 ? i.dur : 60) * 60000; }).pop();
+    const prox = rola || hoje.find(i => instante(i) > t);
+    if (prox) { agoraId = prox.id; agoraTxt = rola ? 'agora' : 'próximo'; }
+  }
 
   /* ---------- regras operacionais: conflito, follow-up parado, acúmulo, sobrecarga ---------- */
   function eventWindow(i) { if (!i.start || i.allDay || i.dentro) return null; const s = new Date(i.start).getTime(); return [s, s + (i.dur > 0 ? i.dur : 60) * 60000]; }
@@ -5184,9 +5194,9 @@ const Agenda = (function () {
   function itemHTML(i, now) {
     if (i.area === undefined) i.area = inferArea(i.rawText || i.title, i.title);
     const late = (i.start && !i.done) ? Math.round((sod(now) - sod(new Date(i.start))) / DIA) : 0;
-    const isTop = i.id === topId && !i.done, open = openId === i.id, d = ' data-id="' + i.id + '"';
+    const isTop = i.id === agoraId && !i.done, open = openId === i.id, d = ' data-id="' + i.id + '"';
     const t = [];
-    if (isTop) t.push('<button class="ag-tag top" data-ag="why"' + d + '><i class="ti ti-star-filled"></i>comece por aqui</button>');
+    if (isTop) t.push('<span class="ag-tag top"><i class="ti ti-clock"></i>' + agoraTxt + '</span>');
     if (i.urg && !i.done) t.push(tag('bad', 'ti-flame', 'urgente'));
     t.push(tagArea(i, true));
     const cor = i.corretorId != null && data.corretores.find(x => x.id === i.corretorId && !x.deleted);
@@ -5242,8 +5252,8 @@ const Agenda = (function () {
     }
     const b = { today: [], tomorrow: [], soon: [] };
     abertos.filter(passaArea).filter(passaBusca).forEach(i => b[bucketOf(i, now)].push(i));
-    b.today.sort((x, y) => priorityCmp(x, y, now)); b.tomorrow.sort(porHora); b.soon.sort(porHora);
-    h += secao('Hoje', dataLonga(now) + (b.today.length > 1 ? ' · por prioridade' : ''), b.today, now, busca ? 'Nada encontrado para “' + esc(busca) + '”.' : 'Nada agendado para hoje.<br><span class="hint">Escreva acima o que precisar.</span>');
+    b.today.sort(porHora); b.tomorrow.sort(porHora); b.soon.sort(porHora);
+    h += secao('Hoje', dataLonga(now) + (b.today.length > 1 ? ' · por horário' : ''), b.today, now, busca ? 'Nada encontrado para “' + esc(busca) + '”.' : 'Nada agendado para hoje.<br><span class="hint">Escreva acima o que precisar.</span>');
     if (b.tomorrow.length) h += secao('Amanhã', dataLonga(maisDias(now, 1)), b.tomorrow, now);
     const porDia = {};
     b.soon.forEach(i => { const k = sod(new Date(i.start)); (porDia[k] = porDia[k] || []).push(i); });
@@ -5483,7 +5493,8 @@ const Agenda = (function () {
     const st = S(), now = new Date(), h0 = sod(now), hr = now.getHours();
     const abertos = st.items.filter(i => !i.done);
     const hojeL = abertos.filter(i => bucketOf(i, now) === 'today').sort((a, b) => priorityCmp(a, b, now));
-    topId = hojeL.length > 1 ? hojeL[0].id : null;
+    topId = hojeL.length > 1 && hojeL[0].urg ? hojeL[0].id : null;
+    marcarAgora(hojeL, now);
     const prox7 = abertos.filter(i => { if (!i.start) return false; const dd = Math.round((sod(new Date(i.start)) - h0) / DIA); return dd >= 1 && dd <= 7; }).length;
     const so = saudeOp(), manha = hr >= 5 && hr < 12;
     const ola = hr < 5 ? 'Boa madrugada' : hr < 12 ? 'Bom dia' : hr < 18 ? 'Boa tarde' : 'Boa noite';
@@ -5518,7 +5529,7 @@ const Agenda = (function () {
 
     h += '<div class="card"><div class="sect-title"><i class="ti ti-star"></i>Missão do dia</div>';
     if (!hojeL.length) h += '<p class="hint" style="margin:0;">Nada prioritário hoje.</p>';
-    hojeL.slice(0, 3).forEach((i, ix) => h += '<div class="ag-row"><span class="n">' + (ix + 1) + '</span><span class="tt">' + esc(i.title) + '</span><span class="t" style="min-width:0;">' + (i.allDay ? '' : fmtTime(i.start)) + '</span></div>');
+    hojeL.slice(0, 3).sort(porHora).forEach((i, ix) => h += '<div class="ag-row"><span class="n">' + (ix + 1) + '</span><span class="tt">' + esc(i.title) + '</span><span class="t" style="min-width:0;">' + (i.allDay ? '' : fmtTime(i.start)) + '</span></div>');
     const nCart = ativos().filter(isDueToday).length;
     if (nCart) h += '<button class="ag-row" data-ag="irFollow" style="margin-top:8px;"><span class="t" style="min-width:0;font-size:16px;"><i class="ti ti-users"></i></span><span class="tt"><b>' + nCart + '</b> corretor' + (nCart > 1 ? 'es' : '') + ' para falar hoje na carteira</span><i class="ti ti-chevron-right"></i></button>';
     h += '</div>';
@@ -5577,7 +5588,7 @@ const Agenda = (function () {
   function sheetPainel() {
     const st = S(), now = new Date(), abertos = st.items.filter(i => !i.done);
     const hoje = abertos.filter(i => i.start && sod(new Date(i.start)) === sod(now)).sort(porHora);
-    const top3 = abertos.filter(i => bucketOf(i, now) === 'today').sort((a, b) => priorityCmp(a, b, now)).slice(0, 3);
+    const top3 = abertos.filter(i => bucketOf(i, now) === 'today').sort((a, b) => priorityCmp(a, b, now)).slice(0, 3).sort(porHora);
     const atras = atrasados(), parados = stalledFollowups(5), velhos = temporalStalled(60).filter(i => !i.contactId && atras.indexOf(i) < 0), pend = abertos.filter(i => i.pending);
     const audit = auditGoals(), board = strategicBoard(), so = saudeOp();
     let h = st2('ti-star', 'Missão do dia');
@@ -5930,6 +5941,12 @@ const Agenda = (function () {
     // só depois de a carteira estar carregada (no modo nuvem, depois do login e da primeira carga)
     if (document.body.classList.contains('bloqueado') || (nuvemLigada() && !nuvemPronta && !nuvemFalhou)) return;
     try { checkNotifs(); } catch (e) { console.error(e); }
+    // a marca "agora / próximo" acompanha o relógio, sem mexer na tela de quem está digitando
+    if (activeTab === 'agenda' && !document.hidden && !draft.trim() && !editId && !busca && !document.querySelector('.overlay') && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) {
+      const antes = agoraId + agoraTxt, n = new Date();
+      marcarAgora(S().items.filter(i => !i.done && bucketOf(i, n) === 'today'), n);
+      if (agoraId + agoraTxt !== antes) build();
+    }
     // com a agenda aberta e parada, confere de minuto em minuto se outro aparelho salvou algo
     if (activeTab === 'agenda' && !document.hidden && !draft.trim() && !editId && !document.querySelector('.overlay') && Date.now() - ultSinc > 60000) { ultSinc = Date.now(); nuvemVerificar(); }
   }
