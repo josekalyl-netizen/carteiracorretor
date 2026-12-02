@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "101";
+  var VERSAO = "102";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -8472,19 +8472,49 @@ function renderResumoFinal(){
   });
   try{ antMarcarLinhas(); }catch(e){}
 
-  let htmlPago = pago.map(t=>{
+  /* JA PAGO: tudo numa lista so, do mais antigo para o mais recente (pela data do item).
+     Lancamentos, parcelas de compromissos e custos fixos, cada um com Voltar. */
+  const linhas = [];
+  pago.forEach((t,ordem)=>{
     const ehParc = t.tipo==='entrada' && t.parcelas;
     const ehEntrada = t.tipoMov==='entrada';
     // se ja pagou a entrada, as parcelas viraram compromisso recorrente e ja estao contadas la -
     // aqui conta so a entrada, senao o mesmo dinheiro entraria duas vezes no total
     const total = ehParc ? t.valor : valorTotalTask(t);
     if(!ehEntrada) totalPago += total;
-    const detalhe = ehParc
-      ? `Entrada paga em ${fmtDataCurta(t.data)} · as ${t.parcelas} parcelas viraram compromisso · toque pra desfazer`
-      : (ehEntrada ? `Recebido em ${fmtDataCurta(t.data)} · toque pra desfazer` : `Pago em ${fmtDataCurta(t.data)} · toque pra desfazer`);
-    return `<div class="rf-row rf-done" data-act="rfUndo" data-id="${t.id}"><div class="rf-info"><div class="rf-nome">${escapeHTML(t.titulo)} <span class="tag">${t.pessoa}</span></div><div class="rf-sub">${detalhe}</div></div><div class="rf-val ${ehEntrada?'rf-val-in':''}">${ehEntrada?'+':''}${fmtBR(total)}</div></div>`;
-  }).join('');
-  document.getElementById('rfPago').innerHTML = htmlFixosPagos() + (htmlPago || `<div class="empty"><p>Nada pago ainda.</p></div>`);
+    const sub = ehParc
+      ? `Entrada paga · dia ${fmtDataCurta(t.data)} · as ${t.parcelas} parcelas viraram compromisso`
+      : `${ehEntrada?'Recebido':'Pago'} · dia ${fmtDataCurta(t.data)}`;
+    linhas.push({data:t.data||'', ordem:state.doneIds.indexOf(t.id), nome:escapeHTML(t.titulo)+` <span class="tag">${t.pessoa}</span>`, sub, valor:total, entrada:ehEntrada,
+      btn:`<button type="button" class="rf-voltar" data-act="rfUndo" data-id="${escapeHTML(t.id)}">Voltar</button>`});
+  });
+  const parcelasPagas = (rid, titulo, pessoa, hist)=>{
+    (hist||[]).forEach((h,i)=>{
+      const ultima = i===hist.length-1;
+      linhas.push({data:h.data||'', ordem:i, nome:escapeHTML(titulo||'Compromisso')+(pessoa?` <span class="tag">${pessoa}</span>`:''), sub:`Parcela ${i+1} paga · dia ${fmtDataCurta(h.data)}`, valor:h.valor||0, entrada:false,
+        btn: ultima ? `<button type="button" class="rf-voltar" data-act="rfUndoParc" data-id="${escapeHTML(rid)}">Voltar</button>` : `<span class="rf-sem">volte a parcela ${hist.length} primeiro</span>`});
+    });
+  };
+  DADOS_BASE.recorrentes.forEach(base=>{
+    const est = state.recEstado[base.id];
+    if(est) parcelasPagas(base.id, base.titulo, base.pessoa, est.historicoPago);
+  });
+  (state.extraRecorrentes||[]).forEach(r=> parcelasPagas(r.id, r.titulo, r.pessoa, r.historicoPago));
+  (state.custoFixoPago||[]).forEach((key,ordem)=>{
+    const x = acharFixoPago(key);
+    if(!x) return;
+    const ehEntrada = x.tipo==='entrada';
+    linhas.push({data:x.iso, ordem, nome:escapeHTML(x.nome)+' <span class="tag">custo fixo</span>', sub:`${ehEntrada?'Recebido':'Pago'} · dia ${fmtDataCurta(x.iso)}`, valor:x.valor, entrada:ehEntrada,
+      btn: x.valor==null ? `<span class="rf-sem">desfaça pelo cronograma</span>` : `<button type="button" class="rf-voltar" data-act="rfUndoFixo" data-key="${escapeHTML(x.key)}">Voltar</button>`});
+  });
+  linhas.sort((a,b)=> a.data.localeCompare(b.data) || a.ordem-b.ordem);
+  const limite = fixosPagosTodos ? linhas.length : 40;
+  const visiveis = linhas.length>limite ? linhas.slice(linhas.length-limite) : linhas; // mostra os mais recentes, mas sempre em ordem crescente
+  let htmlPago = `<div class="rf-grupo">Tudo que foi dado como pago · do mais antigo para o mais recente · toque em Voltar para devolver à fila</div>`;
+  if(linhas.length>visiveis.length) htmlPago += `<button type="button" class="rf-mais" data-act="rfFixosMais">Ver também os ${linhas.length-visiveis.length} mais antigos</button>`;
+  htmlPago += visiveis.map(l=>`<div class="rf-row rf-pago"><div class="rf-info"><div class="rf-nome">${l.nome}</div><div class="rf-sub">${l.sub}</div></div>${l.valor==null?'':`<div class="rf-val ${l.entrada?'rf-val-in':''}">${l.entrada?'+':''}${fmtBR(l.valor)}</div>`}${l.btn}</div>`).join('');
+  document.getElementById('rfPagoCount').textContent = linhas.length;
+  document.getElementById('rfPago').innerHTML = linhas.length ? htmlPago : `<div class="empty"><p>Nada pago ainda.</p></div>`;
   document.querySelectorAll('[data-act="rfUndoFixo"]').forEach(el=>{
     el.addEventListener('click', e=>{ e.stopPropagation(); voltarFixoPago(el.dataset.key); });
   });
@@ -8492,8 +8522,24 @@ function renderResumoFinal(){
     el.addEventListener('click', ()=>{ fixosPagosTodos = true; renderResumoFinal(); });
   });
   document.querySelectorAll('[data-act="rfUndo"]').forEach(el=>{
-    el.style.cursor='pointer';
-    el.addEventListener('click', ()=> toggleDone(el.dataset.id));
+    el.addEventListener('click', ()=>{
+      const t = todasTasks().find(x=>x.id===el.dataset.id);
+      if(!t) return;
+      const ehEntrada = t.tipoMov==='entrada';
+      if(!confirm(`Voltar "${t.titulo}" (dia ${fmtDataCurta(t.data)}) para a fila?\n\nO caixa ${ehEntrada?'perde':'recebe de volta'} ${fmtBR(t.valor)}.`)) return;
+      toggleDone(t.id);
+    });
+  });
+  document.querySelectorAll('[data-act="rfUndoParc"]').forEach(el=>{
+    el.addEventListener('click', ()=>{
+      const rid = el.dataset.id;
+      const base = DADOS_BASE.recorrentes.find(r=>r.id===rid);
+      const r = base ? Object.assign({}, base, state.recEstado[rid]) : (state.extraRecorrentes||[]).find(x=>x.id===rid);
+      const h = r && r.historicoPago && r.historicoPago[r.historicoPago.length-1];
+      if(!h) return;
+      if(!confirm(`Voltar a última parcela paga de "${r.titulo||'compromisso'}" (dia ${fmtDataCurta(h.data)}) para a fila?\n\nO caixa recebe de volta ${fmtBR(h.valor)}.`)) return;
+      desfazerUltimaParcela(rid);
+    });
   });
 
   renderTotaisLista(totalFalta, totalPago, falta.length+ativos.length, pago.length+nParcelasPagas, totalEntradas);
