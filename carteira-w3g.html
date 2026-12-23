@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "102";
+  var VERSAO = "103";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -2728,9 +2728,15 @@ function resumoDoDia(ref) {
 function rolloverIfNeeded() {
   // modo nuvem: não vira o dia em cima da cópia local antes de saber o que há na nuvem
   if (nuvemLigada() && !nuvemPronta && !nuvemFalhou) return false;
+  if (!virarDia()) return false;
+  saveData();
+  return true;
+}
+// só vira o dia nos dados, sem gravar (a junção com a nuvem também usa)
+function virarDia() {
   if (data.today === todayStr()) return false;
   const ref = data.today;
-  if (!ref || isNaN(new Date(ref))) { data.today = todayStr(); saveData(); return true; }
+  if (!ref || isNaN(new Date(ref))) { data.today = todayStr(); return true; }
   const util = ehDiaUtil(new Date(ref));
   const r = resumoDoDia(ref);
   // fim de semana/feriado só entra no histórico se houve contato de fato
@@ -2749,13 +2755,12 @@ function rolloverIfNeeded() {
     delete c._undo;
   });
   data.today = todayStr();
-  saveData();
   return true;
 }
 function scheduleMidnight() {
   const n = new Date();
   const next = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1, 0, 0, 8);
-  setTimeout(() => { rolloverIfNeeded(); render(); scheduleMidnight(); }, next - n);
+  setTimeout(async () => { await nuvemVerificar(); rolloverIfNeeded(); render(); scheduleMidnight(); }, next - n);
 }
 
 /* ============================================================
@@ -3963,7 +3968,7 @@ function nuvemAgendar() {
 async function nuvemEnviar() {
   if (!nuvemPronta || nuvemEnviando) return;
   nuvemEnviando = true;
-  const enviadoEm = data.savedAt;
+  const enviadoEm = data.savedAt, enviado = JSON.stringify(data);
   let conflito = false;
   try {
     let res;
@@ -3978,6 +3983,7 @@ async function nuvemEnviar() {
     if (res.error) throw res.error;
     if (!res.data || !res.data.length) conflito = true;
     if (!conflito) {
+      nuvemGuardarBase(res.data[0].rev, enviado);
       nuvemDefinirRev(res.data[0].rev);
       nuvemMarcarDono();
       if (data.savedAt === enviadoEm) { nuvemMarcarPendente(false); nuvemStatus('ti-cloud-check', 'Nuvem em dia', '--c-grow'); }
@@ -3994,26 +4000,178 @@ async function nuvemEnviar() {
   if (nuvemPendente() && data.savedAt !== enviadoEm) { clearTimeout(nuvemTimer); nuvemTimer = setTimeout(nuvemEnviar, 800); }
 }
 
-// a nuvem tem uma versão diferente da que este aparelho conhecia: o usuário decide
-async function nuvemConflito(row) {
-  if (!row) {
-    const r = await sb.from('carteira').select('data,rev').eq('user_id', nuvemUid).maybeSingle();
-    if (r.error || !r.data) { nuvemStatus('ti-cloud-off', 'Erro na nuvem', '--c-alert'); return; }
-    row = r.data;
+// uma aba parada, com dados antigos, não pode regravar a cópia local por cima da nova
+function gravarSeAtual() { if (!nuvemPronta || nuvemRev === nuvemRevLocal()) gravarLocal(); }
+
+// "base" = a última versão que este aparelho e a nuvem tinham em comum. Com ela dá para saber o que mudou
+// aqui e o que mudou lá. Fica na memória e no IndexedDB (não pesa no localStorage).
+let nuvemBase = null;   // { rev, uid, json }
+function baseBanco(modo, fn) {
+  return new Promise(ok => {
+    try {
+      const a = indexedDB.open('w3g_nuvem', 1);
+      a.onupgradeneeded = () => { a.result.createObjectStore('base'); };
+      a.onerror = () => ok(null);
+      a.onsuccess = () => {
+        try {
+          const t = a.result.transaction('base', modo), p = fn(t.objectStore('base'));
+          t.oncomplete = () => { a.result.close(); ok(p.result || null); };
+          t.onerror = t.onabort = () => { a.result.close(); ok(null); };
+        } catch (e) { ok(null); }
+      };
+    } catch (e) { ok(null); }
+  });
+}
+function nuvemGuardarBase(rev, json) {
+  nuvemBase = { rev: rev, uid: nuvemUid, json: json };
+  return baseBanco('readwrite', s => s.put(nuvemBase, 'atual'));
+}
+async function nuvemLerBase(rev) {
+  if (nuvemBase && nuvemBase.rev === rev) return nuvemBase;
+  const b = await baseBanco('readonly', s => s.get('atual'));
+  return b && b.rev === rev && b.uid === nuvemUid ? b : null;
+}
+
+/* JUNÇÃO:INICIO — junta o que mudou aqui com o que está na nuvem. Regra: a nuvem manda.
+   O que só mudou aqui entra; o que mudou nos dois fica como está na nuvem. */
+function juntarDados(base, meu, nuvem) {
+  const TXT = x => JSON.stringify(x, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).sort().reduce((o, c) => { o[c] = v[c]; return o; }, {}) : v);
+  const igual = (a, b) => a === b || TXT(a) === TXT(b);
+  const obj = x => !!x && typeof x === 'object' && !Array.isArray(x);
+  const objs = l => l.every(obj);
+  const comId = l => objs(l) && l.every(x => x.id != null) && new Set(l.map(x => x.id)).size === l.length;
+  let choque = false;
+  function lista(b, m, n, chave, fundir) {
+    const K = l => new Map(l.map(x => [chave(x), x])), kb = K(b), km = K(m), kn = K(n), out = [];
+    n.forEach(x => {
+      const k = chave(x), tb = kb.has(k), tm = km.has(k);
+      if (tb && !tm) { if (igual(x, kb.get(k))) return; choque = true; out.push(x); return; }   // apagado aqui
+      if (tm && !tb) { choque = true; out.push(x); return; }                                       // criado nos dois
+      out.push(tm && fundir ? fundir(kb.get(k), km.get(k), x) : x);
+    });
+    kb.forEach((x, k) => { if (!kn.has(k) && (!km.has(k) || !igual(km.get(k), x))) choque = true; });
+    // criados só aqui: entram ao lado do vizinho que tinham
+    m.forEach((x, i) => {
+      const k = chave(x);
+      if (kb.has(k) || kn.has(k)) return;
+      let p = i === 0 && m.length > 1 ? 0 : out.length;
+      if (i > 0) { const v = chave(m[i - 1]), q = out.findIndex(y => chave(y) === v); if (q >= 0) p = q + 1; }
+      out.splice(p, 0, x);
+    });
+    return out;
   }
-  const nNuvem = ((row.data && row.data.corretores) || []).filter(c => c && !c.deleted).length;
-  const usarNuvem = confirm('A carteira foi alterada em outro aparelho e este aqui também tem alterações não enviadas.\n\n' +
-    'Na nuvem: ' + nNuvem + ' corretores ativos' + (row.data && row.data.savedAt ? ' · salvo em ' + fmtDateTime(row.data.savedAt) : '') + '\n' +
-    'Neste aparelho: ' + ativos().length + ' corretores ativos' + (data.savedAt ? ' · salvo em ' + fmtDateTime(data.savedAt) : '') + '\n\n' +
-    'OK = ficar com a versão da NUVEM\nCancelar = manter a DESTE APARELHO e enviar para a nuvem');
-  if (usarNuvem) { nuvemAdotar(row); render(); }
-  else { nuvemDefinirRev(row.rev); nuvemAgendar(); }
+  function valor(b, m, n, inteiro) {
+    if (igual(m, b)) return n;
+    if (igual(n, b)) return m;
+    if (inteiro) { choque = true; return n; }
+    if (obj(m) && obj(n)) return campos(obj(b) ? b : {}, m, n);
+    if (Array.isArray(m) && Array.isArray(n)) {
+      const bb = Array.isArray(b) ? b : [], tudo = bb.concat(m, n);
+      if (comId(bb) && comId(m) && comId(n)) return lista(bb, m, n, x => x.id, valor);
+      if (objs(tudo)) return lista(bb, m, n, TXT, null);
+      if (tudo.every(x => typeof x === 'string')) return lista(bb, m, n, x => x, null);
+    }
+    choque = true;
+    return n;
+  }
+  function campos(b, m, n, inteiro) {
+    const o = {};
+    new Set(Object.keys(n).concat(Object.keys(m))).forEach(k => {
+      const v = valor(b[k], m[k], n[k], inteiro);
+      if (v !== undefined) o[k] = v;
+    });
+    return o;
+  }
+  // Finanças: caixa, pagamentos e datas andam juntos. Se os dois aparelhos mexeram no mesmo lançamento,
+  // vale a da nuvem inteira (misturar as metades contaria um pagamento duas vezes).
+  function dinheiro(b, m, n) {
+    if (igual(m, b)) return n;
+    if (igual(n, b)) return m;
+    if (!obj(b) || !obj(m) || !obj(n)) return n;
+    choque = false;
+    const o = {};
+    new Set(Object.keys(n).concat(Object.keys(m))).forEach(k => {
+      let v;
+      if ((k === 'caixaAtual' || k === 'reservaAtual') && [b[k], m[k], n[k]].every(x => typeof x === 'number'))
+        v = Math.round((n[k] + m[k] - b[k]) * 100) / 100;
+      else if (Array.isArray(n[k]) && Array.isArray(m[k]) && comId(n[k]) && comId(m[k]) && comId(b[k] || []))
+        v = igual(m[k], b[k]) ? n[k] : igual(n[k], b[k]) ? m[k] : lista(b[k] || [], m[k], n[k], x => x.id, (x, y, z) => valor(x, y, z, true));
+      else if (obj(n[k]) && obj(m[k])) v = campos(obj(b[k]) ? b[k] : {}, m[k], n[k], true);
+      else v = valor(b[k], m[k], n[k]);
+      if (v !== undefined) o[k] = v;
+    });
+    const r = choque ? n : o;
+    choque = false;
+    return r;
+  }
+  // corretor novo criado nos dois aparelhos recebe o mesmo número: o daqui ganha outro
+  const idsB = new Set(base.corretores.map(c => c.id)), idsN = new Set(nuvem.corretores.map(c => c.id));
+  let prox = Math.max(nuvem.nextId || 0, meu.nextId || 0);
+  meu.corretores.forEach(c => { if (!idsB.has(c.id) && idsN.has(c.id)) c.id = prox++; });
+  const r = {};
+  new Set(Object.keys(nuvem).concat(Object.keys(meu))).forEach(k => {
+    let v;
+    if (k === 'financas' && obj(base[k]) && obj(meu[k]) && obj(nuvem[k])) {
+      v = campos(Object.assign({}, base[k], { state: null }), Object.assign({}, meu[k], { state: null }), Object.assign({}, nuvem[k], { state: null }));
+      v.state = dinheiro(base[k].state, meu[k].state, nuvem[k].state);
+    } else if (k === 'history') v = lista(base[k] || [], meu[k] || [], nuvem[k] || [], x => x.dateISO || x.date, (x, y, z) => z);
+    else v = valor(base[k], meu[k], nuvem[k]);
+    if (v !== undefined) r[k] = v;
+  });
+  r.nextId = Math.max(prox, r.nextId || 0);
+  return r;
+}
+/* JUNÇÃO:FIM */
+
+// vira o dia numa cópia, sem mexer no que está na tela
+function comDiaVirado(d) { const g = data; data = d; try { virarDia(); } finally { data = g; } return d; }
+
+// a nuvem tem uma versão nova e este aparelho tem algo ainda não enviado: junta sozinho, sem perguntar
+async function nuvemConflito(row, abrindo) {
+  // no meio de uma edição, espera terminar (nada se perde: continua guardado neste aparelho)
+  if (!abrindo && !nuvemOcioso()) {
+    nuvemStatus('ti-cloud-up', 'Envia quando você terminar', '--c-warn');
+    clearTimeout(nuvemTimer); nuvemTimer = setTimeout(nuvemEnviar, 3000);
+    return;
+  }
+  const revAqui = nuvemRev === null ? nuvemRevLocal() : nuvemRev;
+  try {
+    if (!row) {
+      const r = await sb.from('carteira').select('data,rev').eq('user_id', nuvemUid).maybeSingle();
+      if (r.error || !r.data) throw r.error || new Error('sem dados');
+      row = r.data;
+    }
+    const guardada = await nuvemLerBase(revAqui);
+    if (!abrindo && !nuvemOcioso()) { clearTimeout(nuvemTimer); nuvemTimer = setTimeout(nuvemEnviar, 3000); return; }
+    if (!guardada) { nuvemAdotar(row); render(); return; }   // sem ponto em comum: vale a nuvem (a cópia daqui fica guardada)
+    const copia = o => JSON.parse(JSON.stringify(o));
+    const daNuvem = migrateLegacy(row.data), txtNuvem = JSON.stringify(daNuvem);
+    const meu = comDiaVirado(copia(data)), base = migrateLegacy(JSON.parse(guardada.json)), nuvemHoje = comDiaVirado(copia(daNuvem));
+    if (base.today !== todayStr()) {
+      // a virada do dia não conta como alteração deste aparelho
+      const porId = new Map(meu.corretores.map(c => [c.id, c]));
+      base.corretores.forEach(c => { const x = porId.get(c.id); c.status = 'pendente'; delete c._undo; if (x) c.missedYesterday = x.missedYesterday; });
+      base.today = todayStr();
+    }
+    const junto = migrateLegacy(juntarDados(base, meu, nuvemHoje));
+    guardarCopiaLocal();
+    data = junto;
+    nuvemGuardarBase(row.rev, txtNuvem);
+    nuvemDefinirRev(row.rev);
+    nuvemMarcarDono();
+    saveData();   // grava aqui e envia o resultado
+    render();
+  } catch (e) {
+    nuvemStatus('ti-cloud-off', 'Sem nuvem · salvo neste aparelho', '--c-warn');
+    clearTimeout(nuvemTimer); nuvemTimer = setTimeout(abrindo ? nuvemCarregar : nuvemEnviar, 20000);
+  }
 }
 
 // troca os dados da tela pelos da nuvem (guardando antes uma cópia do que havia aqui)
 function nuvemAdotar(row) {
   guardarCopiaLocal();
   data = migrateLegacy(row.data);
+  nuvemGuardarBase(row.rev, JSON.stringify(data));
   nuvemDefinirRev(row.rev);
   nuvemMarcarDono();
   gravarLocal();
@@ -4049,7 +4207,7 @@ async function nuvemCarregar() {
     }
   } else if (nuvemPendente() && temLocal) {
     if (nuvemRevLocal() === r.data.rev) { nuvemRev = r.data.rev; nuvemAgendar(); }   // só este aparelho mexeu
-    else await nuvemConflito(r.data);
+    else await nuvemConflito(r.data, true);
   } else {
     nuvemAdotar(r.data);
   }
@@ -4262,6 +4420,7 @@ async function nuvemSair() {
   if (!confirm(aviso + 'Sair da conta neste aparelho? A cópia local da carteira será apagada daqui (ela continua na nuvem).')) return;
   try { await sb.auth.signOut({ scope: 'local' }); } catch (e) {}
   try { [STORAGE, STORAGE + '_mirror', STORAGE + '_antes_restaurar', STORAGE + '_fin_antes_importar', NUVEM_PEND, NUVEM_REV, NUVEM_DONO].forEach(k => localStorage.removeItem(k)); } catch (e) {}
+  await baseBanco('readwrite', s => s.clear());
   dirtySinceBackup = false;
   data = { corretores: [], today: todayStr(), nextId: 0, history: [] };   // evita regravar ao fechar
   location.reload();
@@ -6139,6 +6298,11 @@ function render() {
 
 // duas abas abertas: quando a outra salva, esta se atualiza (evita uma sobrescrever a outra)
 window.addEventListener('storage', (e) => {
+  if (e.key === NUVEM_REV && e.newValue && nuvemPronta) {   // a outra aba já falou com a nuvem: acompanha a versão dela
+    const v = Number(e.newValue);
+    setTimeout(async () => { const b = await nuvemLerBase(v); if (b && nuvemRevLocal() === v && !nuvemEnviando) { nuvemBase = b; nuvemRev = v; } }, 400);
+    return;
+  }
   if (e.key !== STORAGE || !e.newValue) return;
   try {
     const p = JSON.parse(e.newValue);
@@ -6158,7 +6322,7 @@ document.addEventListener('keydown', (e) => {
 // ou minimizar — o que faria baixar backup à toa. Trocar de página DENTRO do
 // sistema também não baixa nada (é a mesma página, só re-renderiza).
 window.addEventListener('beforeunload', () => {
-  gravarLocal();
+  gravarSeAtual();
   backupOnClose();
 });
 window.addEventListener('pagehide', (e) => {
@@ -6166,8 +6330,8 @@ window.addEventListener('pagehide', (e) => {
   if (!e.persisted) backupOnClose();
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { gravarLocal(); }
-  else { if (rolloverIfNeeded()) render(); nuvemVerificar(); }
+  if (document.hidden) { gravarSeAtual(); }
+  else nuvemVerificar().then(() => { if (rolloverIfNeeded()) render(); });   // primeiro a nuvem, depois a virada do dia
 });
 
 applyThemeIcon();
