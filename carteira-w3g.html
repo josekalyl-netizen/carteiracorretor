@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "105";
+  var VERSAO = "106";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -7009,6 +7009,7 @@ input[type="checkbox"]{width:16px;height:16px;padding:0;flex:none;accent-color:#
               <button data-v="unico" class="active" type="button">Só essa vez</button>
               <button data-v="semanal" type="button">Toda semana</button>
               <button data-v="mensal" type="button">Todo mês (dia fixo)</button>
+              <button data-v="bimestral" type="button">A cada 2 meses</button>
               <button data-v="mensal-du" type="button">Todo mês (último dia útil)</button>
             </div>
           </div>
@@ -7675,7 +7676,7 @@ function custoFixoDoDia(d, semPendencias){
     } else {
       ehHoje = (d.getDate()===Math.min(ex.diaMes, ultimoDiaMes(y,m).getDate())); // dia 30 em fevereiro: cai no ultimo dia do mes
     }
-    if(d>=inicioFixoExtra(ex) && ehHoje){
+    if(ehHoje && fixoCaiNoMes(ex,y,m) && d>=inicioFixoExtra(ex)){
       const nomeChip = ex.titulo+' (fixo)';
       if(puladoHoje(nomeChip)) return;
       if(movidas[iso+'|'+nomeChip]) return; // essa ocorrencia foi movida pra outro dia
@@ -9138,7 +9139,7 @@ document.getElementById('segRepete').querySelectorAll('button').forEach(b=>{
     document.getElementById('segRepete').querySelectorAll('button').forEach(x=>x.classList.remove('active'));
     b.classList.add('active');
     document.getElementById('rowDiaSemana').style.display = repeteAtual==='semanal' ? '' : 'none';
-    document.getElementById('rowAjusteDiaUtil').style.display = repeteAtual==='mensal' ? '' : 'none';
+    document.getElementById('rowAjusteDiaUtil').style.display = (repeteAtual==='mensal' || repeteAtual==='bimestral') ? '' : 'none';
   });
 });
 (function popularCategorias(){
@@ -9275,16 +9276,17 @@ document.getElementById('addBtn').addEventListener('click', ()=>{
 
   if(!data){ toast('Preencha a data', null); return; }
 
-  if(repeteAtual==='mensal'){
+  if(repeteAtual==='mensal' || repeteAtual==='bimestral'){
+    const bim = repeteAtual==='bimestral';
     // custo fixo novo - entra todo mes, no mesmo dia, a partir de agora - recalcula tudo sozinho
     const diaMes = parseISO(data).getDate();
     const ajusteDiaUtil = document.getElementById('inAjusteDiaUtil').checked;
-    state.custoFixoExtra.push({ id: uid(), titulo, valor: Math.abs(valor), diaMes, inicio: data, tipoMov: movEfetivo, ajusteDiaUtil, catGasto: catEscolhida, reserva: ehReserva });
+    state.custoFixoExtra.push({ id: uid(), titulo, valor: Math.abs(valor), diaMes, inicio: data, tipoMov: movEfetivo, ajusteDiaUtil, catGasto: catEscolhida, reserva: ehReserva, ...(bim?{cadaMeses:2}:{}) });
     save();
     document.getElementById('inTitulo').value=''; document.getElementById('inValor').value=''; document.getElementById('inData').value='';
     document.getElementById('inAjusteDiaUtil').checked = false;
     document.getElementById('inCategoria').value='';
-    toast('Custo fixo criado — todo dia '+diaMes+' de cada mês'+(ajusteDiaUtil?' (ajusta pro dia útil anterior no fim de semana)':'')+', caixa recalculado', null);
+    toast('Custo fixo criado — todo dia '+diaMes+(bim?', a cada 2 meses':' de cada mês')+(ajusteDiaUtil?' (ajusta pro dia útil anterior no fim de semana)':'')+', caixa recalculado', null);
     renderAll();
     return;
   }
@@ -9679,7 +9681,7 @@ function renderCustoFixo(){
   if(!saiu(R.c45)) html += `<div class="cf-row"><div><div class="n">${R.c45}</div><div class="w">${cf[K.c45].quando}</div></div><div class="v" style="color:var(--ink-2)">-${fmtBR(cfv(K.c45,cf[K.c45].valor)).replace('R$ ','')}</div><span class="chip-edit" data-act="chipEditarFixoGeral" data-nome="${R.c45}">&#9998;</span></div>`;
   state.custoFixoExtra.forEach(ex=>{
     html += `<div class="cf-row"><div><div class="n">${escapeHTML(ex.titulo)} (seu)</div><div class="w">${ex.quiSex?'todo mês na terça ou quinta mais perto do dia '+ex.diaMes:ex.diaMes==='ultimo-util'?'todo último dia útil do mês':
-('todo dia '+ex.diaMes+' do mês'+(ex.ajusteDiaUtil?' (ou dia útil anterior, se cair no fim de semana)':''))}</div></div>
+('todo dia '+ex.diaMes+' do mês'+(ex.ajusteDiaUtil?' (ou dia útil anterior, se cair no fim de semana)':''))}${ex.cadaMeses>1?' · a cada '+ex.cadaMeses+' meses':''}</div></div>
       <div class="v" style="color:${ex.tipoMov==='entrada'?'var(--olive)':'var(--ink-2)'}">${ex.tipoMov==='entrada'?'+':'-'}${fmtBR(ex.valor).replace('R$ ','')}</div>
       <span class="chip-edit" data-act="chipEditarFixoExtra" data-id="${ex.id}">&#9998;</span>
     </div>`;
@@ -10000,6 +10002,13 @@ function quiSexDatas(ex){
     m++; if(m>11){ m = 0; y++; }
   }
   return (quiSexMemo[k] = new Set(out));
+}
+// "a cada N meses": conta os meses a partir do mes de inicio. Sem cadaMeses, cai todo mes
+function fixoCaiNoMes(ex, y, m){
+  const n = parseInt(ex.cadaMeses,10) || 1;
+  if(n<=1) return true;
+  const i = parseISO(ex.inicio), dif = (y*12+m) - (i.getFullYear()*12+i.getMonth()+1);
+  return ((dif%n)+n)%n===0;
 }
 function inicioFixoExtra(ex){
   const ini = parseISO(ex.inicio);
@@ -11724,6 +11733,9 @@ function abrirEdicaoFixoExtra(id, dataISO){
           <option value="quinta-sexta" ${(!ehSemanal && ex.quiSex)?'selected':''}>Terça ou quinta mais perto do dia</option>
         </select>
         <input id="edDiaFixo" type="number" min="1" max="31" value="${ehUltimoDiaUtil?'':ex.diaMes}" style="margin-top:6px" ${ehUltimoDiaUtil?'disabled':''}>
+      </div>
+      <div class="field"><label>De quanto em quanto tempo</label>
+        <select id="edCadaMeses">${[1,2,3,4,6,12].map(n=>`<option value="${n}" ${(ex.cadaMeses||1)===n?'selected':''}>${n===1?'Todo mês':'A cada '+n+' meses'}</option>`).join('')}</select>
       </div>`;
   const html = `
     <div class="field"><label>O que é</label><input id="edTituloFixo" value="${ex.titulo.replace(/"/g,'&quot;')}"></div>
@@ -11762,6 +11774,7 @@ function abrirEdicaoFixoExtra(id, dataISO){
     if(ehSemanal){ ex.diaSemana = parseInt(document.getElementById('edDiaFixo').value,10); }
     else {
       const tipoDiaMes = document.getElementById('edTipoDiaMes').value;
+      { const cm = parseInt(document.getElementById('edCadaMeses').value,10)||1; if(cm>1) ex.cadaMeses = cm; else delete ex.cadaMeses; }
       ex.quiSex = (tipoDiaMes==='quinta-sexta');
       if(tipoDiaMes==='ultimo-util'){ ex.diaMes = 'ultimo-util'; ex.ajusteDiaUtil = false; }
       else {
