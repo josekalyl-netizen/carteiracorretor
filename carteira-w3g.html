@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "104";
+  var VERSAO = "105";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -9668,14 +9668,15 @@ function renderCustoFixo(){
     [R.c14,K.c14, cf[K.c14].quando, false],
     [R.c90,K.c90, cf[K.c90].quando, false],
   ];
-  let html = rows.map(r=>{
+  const saiu = nome => (state.custoFixoRemovidos||[]).includes(nome); // removido de todos os meses: nao aparece mais na lista
+  let html = rows.filter(r=>!saiu(r[0])).map(r=>{
     const valorAtual = cfv(r[1], cf[r[1]].valor);
     return `<div class="cf-row"><div><div class="n">${r[0]}</div><div class="w">${r[2]}</div></div>
       <div class="v" style="color:${r[3]?'var(--olive)':'var(--ink-2)'}">${r[3]?'+':'-'}${fmtBR(valorAtual).replace('R$ ','')}</div>
       <span class="chip-edit" data-act="chipEditarFixoGeral" data-nome="${r[0]}">&#9998;</span>
     </div>`;
   }).join('');
-  html += `<div class="cf-row"><div><div class="n">${R.c45}</div><div class="w">${cf[K.c45].quando}</div></div><div class="v" style="color:var(--ink-2)">-${fmtBR(cfv(K.c45,cf[K.c45].valor)).replace('R$ ','')}</div><span class="chip-edit" data-act="chipEditarFixoGeral" data-nome="${R.c45}">&#9998;</span></div>`;
+  if(!saiu(R.c45)) html += `<div class="cf-row"><div><div class="n">${R.c45}</div><div class="w">${cf[K.c45].quando}</div></div><div class="v" style="color:var(--ink-2)">-${fmtBR(cfv(K.c45,cf[K.c45].valor)).replace('R$ ','')}</div><span class="chip-edit" data-act="chipEditarFixoGeral" data-nome="${R.c45}">&#9998;</span></div>`;
   state.custoFixoExtra.forEach(ex=>{
     html += `<div class="cf-row"><div><div class="n">${escapeHTML(ex.titulo)} (seu)</div><div class="w">${ex.quiSex?'todo mês na terça ou quinta mais perto do dia '+ex.diaMes:ex.diaMes==='ultimo-util'?'todo último dia útil do mês':
 ('todo dia '+ex.diaMes+' do mês'+(ex.ajusteDiaUtil?' (ou dia útil anterior, se cair no fim de semana)':''))}</div></div>
