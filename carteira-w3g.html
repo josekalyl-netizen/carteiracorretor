@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "106";
+  var VERSAO = "107";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -9681,7 +9681,7 @@ function renderCustoFixo(){
   if(!saiu(R.c45)) html += `<div class="cf-row"><div><div class="n">${R.c45}</div><div class="w">${cf[K.c45].quando}</div></div><div class="v" style="color:var(--ink-2)">-${fmtBR(cfv(K.c45,cf[K.c45].valor)).replace('R$ ','')}</div><span class="chip-edit" data-act="chipEditarFixoGeral" data-nome="${R.c45}">&#9998;</span></div>`;
   state.custoFixoExtra.forEach(ex=>{
     html += `<div class="cf-row"><div><div class="n">${escapeHTML(ex.titulo)} (seu)</div><div class="w">${ex.quiSex?'todo mês na terça ou quinta mais perto do dia '+ex.diaMes:ex.diaMes==='ultimo-util'?'todo último dia útil do mês':
-('todo dia '+ex.diaMes+' do mês'+(ex.ajusteDiaUtil?' (ou dia útil anterior, se cair no fim de semana)':''))}${ex.cadaMeses>1?' · a cada '+ex.cadaMeses+' meses':''}</div></div>
+('todo dia '+ex.diaMes+' do mês'+(ex.ajusteDiaUtil?' (ou dia útil anterior, se cair no fim de semana)':''))}${ex.cadaMeses>1?' · a cada '+ex.cadaMeses+' meses':''}${ex.fim?' · até '+String(ex.fim).slice(5,7)+'/'+String(ex.fim).slice(0,4):''}</div></div>
       <div class="v" style="color:${ex.tipoMov==='entrada'?'var(--olive)':'var(--ink-2)'}">${ex.tipoMov==='entrada'?'+':'-'}${fmtBR(ex.valor).replace('R$ ','')}</div>
       <span class="chip-edit" data-act="chipEditarFixoExtra" data-id="${ex.id}">&#9998;</span>
     </div>`;
@@ -10005,6 +10005,7 @@ function quiSexDatas(ex){
 }
 // "a cada N meses": conta os meses a partir do mes de inicio. Sem cadaMeses, cai todo mes
 function fixoCaiNoMes(ex, y, m){
+  if(ex.fim && y+'-'+String(m).padStart(2,'0') > String(ex.fim).slice(0,7)) return false; // regra com mes para terminar
   const n = parseInt(ex.cadaMeses,10) || 1;
   if(n<=1) return true;
   const i = parseISO(ex.inicio), dif = (y*12+m) - (i.getFullYear()*12+i.getMonth()+1);
@@ -11736,7 +11737,8 @@ function abrirEdicaoFixoExtra(id, dataISO){
       </div>
       <div class="field"><label>De quanto em quanto tempo</label>
         <select id="edCadaMeses">${[1,2,3,4,6,12].map(n=>`<option value="${n}" ${(ex.cadaMeses||1)===n?'selected':''}>${n===1?'Todo mês':'A cada '+n+' meses'}</option>`).join('')}</select>
-      </div>`;
+      </div>
+      <div class="field"><label>Último mês (deixe vazio para não acabar)</label><input id="edFimFixo" type="date" value="${ex.fim||''}"></div>`;
   const html = `
     <div class="field"><label>O que é</label><input id="edTituloFixo" value="${ex.titulo.replace(/"/g,'&quot;')}"></div>
     <div class="field"><label>Valor (R$)</label><input id="edValorFixoExtra" type="number" step="0.01" value="${ex.valor}"></div>
@@ -11774,7 +11776,8 @@ function abrirEdicaoFixoExtra(id, dataISO){
     if(ehSemanal){ ex.diaSemana = parseInt(document.getElementById('edDiaFixo').value,10); }
     else {
       const tipoDiaMes = document.getElementById('edTipoDiaMes').value;
-      { const cm = parseInt(document.getElementById('edCadaMeses').value,10)||1; if(cm>1) ex.cadaMeses = cm; else delete ex.cadaMeses; }
+      { const cm = parseInt(document.getElementById('edCadaMeses').value,10)||1; if(cm>1) ex.cadaMeses = cm; else delete ex.cadaMeses;
+        const fm = document.getElementById('edFimFixo').value; if(fm) ex.fim = fm; else delete ex.fim; }
       ex.quiSex = (tipoDiaMes==='quinta-sexta');
       if(tipoDiaMes==='ultimo-util'){ ex.diaMes = 'ultimo-util'; ex.ajusteDiaUtil = false; }
       else {
