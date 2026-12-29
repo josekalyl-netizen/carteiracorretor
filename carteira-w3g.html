@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "103";
+  var VERSAO = "104";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -7711,7 +7711,7 @@ function custoFixoDoDia(d, semPendencias){
     if(mov.extraId && ((state.custoFixoRemovidosIds||[]).includes(mov.extraId) || !(state.custoFixoExtra||[]).concat(state.custoFixoSemanalExtra||[]).some(x=>x.id===mov.extraId))) return;
 
     const keyHoje = iso+'|'+mov.nome; // mesma chave que a tela de edicao usa pra esse dia (nome limpo, sem sufixo)
-    if(movidas[keyHoje]) return; // essa ocorrencia ja movida foi movida DE NOVO a partir daqui - nao aparece aqui, aparece no destino seguinte
+    if(movidas[keyHoje] && keyHoje!==origemChave) return; // essa ocorrencia ja movida foi movida DE NOVO a partir daqui - nao aparece aqui, aparece no destino seguinte
     if((state.custoFixoPuladosData||[]).includes(keyHoje)) return; // usuario excluiu essa ocorrencia ja movida
     const valorReal = state.custoFixoOverridesData[keyHoje] != null ? state.custoFixoOverridesData[keyHoje] : mov.valor;
     const nomeExibido = mov.nome+' (movido de '+fmtDataCurta(origemChave.split('|')[0])+')';
@@ -10617,11 +10617,17 @@ function renderRelatorioAtualV1(){
 /* ---------- CUSTO FIXO MOVIDO DE DIA ----------
    Mover uma ocorrencia que ja tinha sido movida (inclusive de volta para o dia de origem) nao pode criar um
    segundo movimento em cima do primeiro: os dois se anulavam e o lancamento sumia das duas datas. */
+// a regra do custo fixo cai mesmo nesse dia? (a regra pode ter mudado depois que a ocorrencia nasceu: era dia 30, hoje e "ultimo dia util")
+function fixoNasceNoDia(iso, nome){ return custoFixoDoDia(parseISO(iso), true).det.some(x=> x[0]===nome); }
 function moverOcorrenciaFixa(dataISO, nome, novaData, dados){
   const M = state.custoFixoMovidas = state.custoFixoMovidas || {};
   const ant = Object.keys(M).find(k=> M[k].novaData===dataISO && M[k].nome===nome); // ela ja tinha sido movida pra ca
   if(ant){
-    if(ant.split('|')[0]===novaData){ delete M[ant]; if(dados.valor != null) state.custoFixoOverridesData[novaData+'|'+nome] = dados.valor; } // voltou pro dia de origem
+    if(ant.split('|')[0]===novaData){ // voltou pro dia de origem
+      const mov = M[ant]; delete M[ant];
+      if(dados.valor != null) state.custoFixoOverridesData[novaData+'|'+nome] = dados.valor;
+      if(!fixoNasceNoDia(novaData, nome)) M[ant] = Object.assign({}, mov, dados, {novaData:novaData}); // a regra nao cai mais aqui: sem o movimento, o lancamento sumiria
+    }
     else { M[ant].novaData = novaData; M[ant].valor = dados.valor; }
   } else M[dataISO+'|'+nome] = Object.assign({novaData:novaData, nome:nome}, dados);
 }
@@ -10634,8 +10640,11 @@ function consertarMovidas(){
     for(let i=0;i<20;i++){
       const prox = M[cur].novaData+'|'+nome;
       if(prox===k){ // deu a volta: fica no dia de origem, com o valor do ultimo movimento
-        if(M[cur].valor != null){ state.custoFixoOverridesData = state.custoFixoOverridesData || {}; state.custoFixoOverridesData[k] = M[cur].valor; }
-        vistos.forEach(x=>{ delete M[x]; }); mudou = true; return;
+        const dia = k.split('|')[0], fim = M[cur], sozinho = vistos.length===1;
+        vistos.forEach(x=>{ delete M[x]; });
+        if(!fixoNasceNoDia(dia, nome)){ M[k] = Object.assign({}, fim, {novaData:dia}); if(!sozinho) mudou = true; return; } // a regra nao cai mais nesse dia: guarda o movimento
+        if(fim.valor != null){ state.custoFixoOverridesData = state.custoFixoOverridesData || {}; if(!sozinho || state.custoFixoOverridesData[k]==null) state.custoFixoOverridesData[k] = fim.valor; }
+        mudou = true; return;
       }
       if(!M[prox] || M[prox].nome!==nome || vistos.indexOf(prox)>=0) return;
       vistos.push(prox); cur = prox;
