@@ -37,7 +37,7 @@
   window.addEventListener('resize', ajustarEscala);
   window.addEventListener('orientationchange', ajustarEscala);
   // versão publicada: se o navegador abriu uma cópia antiga guardada, busca a nova sozinho
-  var VERSAO = "108";
+  var VERSAO = "109";
   (function () {
     if (!/^https?:$/.test(location.protocol)) return;
     function conferir() {
@@ -11000,7 +11000,7 @@ function reorgSair(aplicar){
    Pagar hoje o que venceria no dia D tira o valor do caixa de hoje ate a vespera de D; de D em diante nada muda.
    Entao so cabe se o caixa de todos esses dias aguentar o valor. */
 const ANT_FOLGA = 500; // o caixa nunca pode ficar abaixo disto por causa de uma antecipacao (pedido dele em 30/12/2026)
-function antDias(){ return construirCaixaDiarioCompleto(1500); }
+function antDias(n){ return construirCaixaDiarioCompleto(n||1500); }
 function antPossivel(tipo, id, dias, gasto){
   const hojeD = parseISO(dias[0].data), N = dias.length;
   let pags;
@@ -11165,13 +11165,27 @@ function abrirSugestaoAntecipar(modo){
   if(!soUma) tasksPendentes().filter(t=> t.data && t.tipoMov!=='entrada' && !t.reserva && !t.reservaDivAuto && !ehDiv['task:'+t.id])
     .sort((a,b)=> a.data<b.data ? -1 : a.data>b.data ? 1 : 0)
     .forEach(t=> cands.push({tipo:'task', id:t.id, titulo:t.titulo, data:t.data, comp:true}));
-  const dias = antDias(), hojeD = parseISO(dias[0].data);
-  cands.forEach(c=>{ c.orig = antPagamentos(c.tipo, c.id); c.pags = c.orig.map(p=>({d:Math.max(0, diasEntre(hojeD, parseISO(p.data))), valor:p.valor})); });
+  // a conta vai ate a ultima parcela de todas, mesmo que passe do horizonte normal
+  cands.forEach(c=>{ c.orig = antPagamentos(c.tipo, c.id); });
+  const ultima = cands.reduce((u,c)=> c.orig.reduce((v,p)=> p.data>v ? p.data : v, u), '');
+  const nDias = Math.min(5500, Math.max(1500, ultima ? diasEntre(inicioLedger(), parseISO(ultima))+31 : 0));
+  const dias = antDias(nDias), hojeD = parseISO(dias[0].data);
+  cands.forEach(c=>{ c.pags = c.orig.map(p=>({d:Math.max(0, diasEntre(hojeD, parseISO(p.data))), valor:p.valor})); });
   const lista = antPlanejar(cands, dias.map(x=>x.caixa), ANT_FOLGA, ANT_MIN_DIAS).map(x=>({c:cands[x.ci], mov:x.mov, total:r2(x.mov.reduce((s,m)=>s+m.valor,0))}));
   const dataDe = i => dias[i].data;
   // o caixa como fica com o que estiver marcado
   const caixaCom = l => { const cx = dias.map(x=>x.caixa); l.forEach(x=>x.mov.forEach(m=>{ for(let j=m.e;j<m.d;j++) cx[j] -= m.valor; })); return cx; };
   const porMes = cx => { const m = {}, ord = []; dias.forEach((x,i)=>{ const k = x.data.slice(0,7); if(m[k]==null){ m[k] = cx[i]; ord.push(k); } else if(cx[i]<m[k]) m[k] = cx[i]; }); return {m:m, ord:ord}; };
+  // quando tudo termina: a ultima data entre todas as dividas e compromissos lancados, trocando as datas do que estiver marcado
+  const tudo = antCandidatos().map(c=>({tipo:c.tipo, id:c.id, comp:false}))
+    .concat(tasksPendentes().filter(t=> t.data && t.tipoMov!=='entrada' && !t.reserva && !t.reservaDivAuto && !ehDiv['task:'+t.id]).map(t=>({tipo:'task', id:t.id, comp:true})));
+  tudo.forEach(x=>{ x.datas = antPagamentos(x.tipo, x.id).map(p=>p.data); });
+  const terminaEm = l => {
+    const novo = {}; l.forEach(x=>{ const d = x.c.orig.map(p=>p.data); x.mov.forEach(m=>{ d[m.k] = dataDe(m.e); }); novo[x.c.tipo+':'+x.c.id] = d; });
+    const r = {div:'', tudo:''};
+    tudo.forEach(x=> (novo[x.tipo+':'+x.id]||x.datas).forEach(d=>{ if(d>r.tudo) r.tudo = d; if(!x.comp && d>r.div) r.div = d; }));
+    return r;
+  };
   let h = '<div class="field" style="margin:0 0 10px"><label>Qual dívida vem primeiro</label><select id="antModoSel">'
     + '<option value="idade"'+(antModo==='idade'?' selected':'')+'>A mais antiga primeiro</option>'
     + (niveis.length ? '<option value="prio"'+(antModo==='prio'?' selected':'')+'>Na ordem de prioridade (1ª primeiro)</option>' : '')
@@ -11192,6 +11206,7 @@ function abrirSugestaoAntecipar(modo){
       + bloco('Dívidas', x=>!x.c.comp) + bloco('Outros compromissos (marque se quiser)', x=>x.c.comp)
       + '<div class="calc-ok" id="antSoma" style="margin-top:10px"></div>';
   }
+  h += '<div class="calc-ok" id="antFim" style="margin-top:10px"></div>';
   h += '<div class="rg-sec">Folga de cada mês</div><div id="antMeses"></div>';
   if(lista.length) h += '<div class="rd-sub" style="margin-top:8px">O botão abaixo só muda as datas no plano. Nada é pago: no dia, marque como pago normalmente.</div>';
   const marcados = ()=> Array.from(document.querySelectorAll('[data-anti]')).filter(e=>e.checked).map(e=>lista[+e.dataset.anti]);
@@ -11200,10 +11215,10 @@ function abrirSugestaoAntecipar(modo){
     if(!m.length) return;
     if(m.some(x=> JSON.stringify(antPagamentos(x.c.tipo, x.c.id))!==JSON.stringify(x.c.orig))){ toast('O plano mudou enquanto esta tela estava aberta. Abra de novo para ver a conta certa.', null); return; }
     const antes = JSON.stringify(state);
-    const cx0 = antDias();
+    const cx0 = antDias(nDias);
     m.forEach(x=>{ const p = x.c.orig.map(o=>({data:o.data, valor:o.valor})); x.mov.forEach(v=>{ p[v.k].data = dataDe(v.e); }); antGravarDatas(x.c.tipo, x.c.id, p); });
     // confere no proprio cronograma antes de gravar
-    const cx1 = antDias();
+    const cx1 = antDias(nDias);
     if(cx1.some((d,i)=> d.caixa < Math.min(ANT_FOLGA, cx0[i].caixa)-0.01)){ state = JSON.parse(antes); renderAll(); toast('A conta não fechou com a folga. Nada foi mudado.', null); return; }
     save(); renderAll();
     toast(m.length+(m.length===1?' item antecipado':' itens antecipados')+' — só as datas mudaram', null);
@@ -11217,6 +11232,11 @@ function abrirSugestaoAntecipar(modo){
       const v = r2(dep.m[k]), f = r2(v-ANT_FOLGA), mudou = Math.abs(v-base.m[k])>0.005;
       return '<div class="ant-it"><div class="ant-i"><b>'+mesLabel(k+'-01')+'</b><span>menor saldo '+fmtBR(v)+(mudou ? ' (hoje '+fmtBR(r2(base.m[k]))+')' : '')+'</span></div><div class="ant-v"'+(f<0?' style="color:rgb(var(--c-alert))"':'')+'>'+(f<0 ? 'sem folga' : fmtBR(f))+'</div></div>';
     }).join('');
+    const f0 = terminaEm([]), f1 = terminaEm(m), fimEl = document.getElementById('antFim');
+    if(!f1.tudo) fimEl.style.display = 'none';
+    else fimEl.innerHTML = (m.length ? 'Dessa forma você concluiria' : 'Do jeito que está hoje, você conclui')+' todas as suas dívidas e compromissos em <b>'+fmtDataLonga(f1.tudo)+'</b>'
+      + (f1.tudo<f0.tudo ? ' (hoje seria em '+fmtDataLonga(f0.tudo)+')' : '')+'. Dali em diante, ficaria só o seu custo fixo.'
+      + (f1.div && f1.div!==f1.tudo ? '<br>Só as dívidas terminariam antes, em <b>'+fmtDataLonga(f1.div)+'</b>'+(f1.div<f0.div ? ' (hoje seria em '+fmtDataLonga(f0.div)+')' : '')+'.' : '');
     if(!lista.length) return;
     document.getElementById('antSoma').innerHTML = m.length ? 'Marcado: <b>'+m.length+(m.length===1?' item':' itens')+'</b>, total <b>'+fmtBR(soma)+'</b>.' : 'Nada marcado.';
     btn.textContent = m.length ? 'Mudar as datas do que está marcado' : 'Fechar';
